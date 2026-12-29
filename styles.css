@@ -397,8 +397,20 @@ body {
     padding: max(14px, env(safe-area-inset-top)) 14px 10px 14px;
   }
 
+  .brand {
+    gap: 6px;
+  }
+
+  .brand-name {
+    letter-spacing: 0.1em;
+  }
+
   .brand-tag {
-    display: none;
+    display: inline-flex;
+    padding: 3px 5px;
+    font-size: 0.5rem;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
   }
 
   .instruction-layer {
