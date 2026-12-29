@@ -511,6 +511,26 @@
       });
     }
 
+    playTransition() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [220, 277.18, 329.63, 440].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 3 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.08);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now + i * 0.08);
+        env.gain.linearRampToValueAtTime(0.06, now + i * 0.08 + 0.025);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.38);
+
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(now + i * 0.08);
+        osc.stop(now + i * 0.08 + 0.4);
+      });
+    }
+
     toggle() {
       this.enabled = !this.enabled;
       if (this.enabled && !this.started) {
@@ -539,11 +559,11 @@
   const FREE_CRUISE_SPEED = 1.36; // Controlled acceleration after clearing obstacles
 
   function createObstacles(tutorialPhase) {
-    const lanes = tutorialPhase === 2 ? [1, 0, 1] : [0, 1];
+    const lanes = tutorialPhase === 2 ? [1, 0, 1, 0, 1] : [0, 1];
     return lanes.map((lane, index) => ({
       lane,
       type: tutorialPhase === 2
-        ? (index === 2 ? "gate" : "stationary")
+        ? (index === 4 ? "gate" : index % 2 === 0 ? "stationary" : "moving")
         : (index % 2 === 0 ? "stationary" : "moving"),
       d: (tutorialPhase === 2 ? 8.8 : OBSTACLE_START_D) + index * OBSTACLE_GAP_D,
       barrierWhooshPlayed: false,
@@ -566,6 +586,7 @@
     tilt: 0, // visual roll angle during lane shift
     speed: 0,
     scrollOffset: 0,
+    tunnelRotation: 0,
     elapsed: 0,
     obstacles: createObstacles(1),
     obstacleIndex: 0,
@@ -674,7 +695,7 @@
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
     const isFinalResult = state.tutorialPhase === 2 && isCleared;
-    const mixedMoveCount = 3;
+    const mixedMoveCount = 5;
     const obstacle = currentObstacle();
     const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
@@ -723,7 +744,7 @@
       subStatus.innerHTML = `Move ${state.completedMoves + 1} of ${mixedMoveCount}: ${obstacleName(obstacle)} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
       showLaneHint(safeLane);
     } else if (state.tutorialPhase === 2 && obstacle) {
-      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of 3 &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of ${mixedMoveCount} &bull; <strong>R</strong> restarts`;
     } else if (isReady) {
       subStatus.innerHTML = "Press <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
       showLaneHint(1);
@@ -789,6 +810,7 @@
     state.tilt = 0;
     state.speed = runtimePhase === "ready" ? 0 : 0.25;
     state.scrollOffset = 0;
+    state.tunnelRotation = 0;
     state.obstacles = createObstacles(tutorialPhase);
     state.obstacleIndex = 0;
     state.completedMoves = 0;
@@ -803,11 +825,13 @@
 
   function restartTutorial() {
     audio.init();
+    if (isLevelThree()) audio.playTransition();
     resetPhase(state.tutorialPhase, "running");
   }
 
   function continueTutorial() {
     audio.init();
+    audio.playTransition();
     if (state.tutorialPhase === 1 && state.phase === "cleared") {
       resetPhase(2, "ready");
     } else if (state.tutorialPhase === 2 && state.phase === "cleared") {
@@ -993,6 +1017,12 @@
 
     // Scroll tunnel arches & lane dashes
     state.scrollOffset = (state.scrollOffset + state.speed * dt) % 2.0;
+    if (isLevelThree() && !prefersReducedMotion) {
+      const targetRotation = Math.sin(state.elapsed * 0.42) * 0.018;
+      state.tunnelRotation += (targetRotation - state.tunnelRotation) * Math.min(1, dt * 1.8);
+    } else {
+      state.tunnelRotation *= Math.max(0, 1 - dt * 2);
+    }
 
     // Move ambient wall motes slowly past the viewer
     for (let i = 0; i < motes.length; i++) {
@@ -1142,6 +1172,11 @@
     const count = 11;
 
     ctx.save();
+    if (isLevelThree()) {
+      ctx.translate(vw * 0.5, horizonY);
+      ctx.rotate(state.tunnelRotation);
+      ctx.translate(vw * -0.5, -horizonY);
+    }
     for (let i = count; i >= 0; i--) {
       const d = i * archSpacing - state.scrollOffset;
       if (d < 0.05 || d > D_FAR) continue;
