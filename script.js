@@ -162,7 +162,7 @@
     updateMusicIntensity(speedRatio) {
       this.energy = Math.max(0, Math.min(1, speedRatio));
       if (this.musicGain && this.ctx) {
-        this.musicGain.gain.setTargetAtTime(0.32 + this.energy * 0.16, this.ctx.currentTime, 0.25);
+        this.musicGain.gain.setTargetAtTime(0.36 + this.energy * 0.22, this.ctx.currentTime, 0.25);
       }
       if (this.delayFeedback && this.ctx) {
         this.delayFeedback.gain.setTargetAtTime(0.28 + this.energy * 0.12, this.ctx.currentTime, 0.35);
@@ -555,6 +555,26 @@
       });
     }
 
+    playChampionshipFanfare() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [261.63, 329.63, 392, 523.25, 659.25, 783.99].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i % 2 === 0 ? "triangle" : "sine";
+        const t = now + i * 0.09;
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.04, t + 0.34);
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.08, t + 0.018);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.62);
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.64);
+      });
+    }
+
     playBoost() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
@@ -668,7 +688,9 @@
     return [
       { lane: 0, d: 7.2, active: true },
       { lane: 1, d: 23.0, active: true },
-      { lane: 0, d: 38.8, active: true }
+      { lane: 0, d: 38.8, active: true },
+      { lane: 1, d: 58.0, active: true },
+      { lane: 0, d: 74.0, active: true }
     ];
   }
 
@@ -677,7 +699,8 @@
     return [
       { lane: 0, d: 13.2, active: true, warningPlayed: false },
       { lane: 1, d: 30.5, active: true, warningPlayed: false },
-      { lane: 0, d: 47.0, active: true, warningPlayed: false }
+      { lane: 0, d: 47.0, active: true, warningPlayed: false },
+      { lane: 1, d: 64.0, active: true, warningPlayed: false }
     ];
   }
 
@@ -702,6 +725,8 @@
     laneLockLane: -1,
     laneLockTimer: 0,
     laneLockWarning: 0,
+    championshipComplete: false,
+    championshipRank: "",
     obstacleIndex: 0,
     completedMoves: 0,
     score: 0,
@@ -732,7 +757,7 @@
     d: (i * 1.67) % D_FAR
   }));
 
-  const cosmicStars = Array.from({ length: 42 }, (_, i) => ({
+  const cosmicStars = Array.from({ length: 72 }, (_, i) => ({
     x: ((i * 83) % 997) / 997,
     y: ((i * 47 + 19) % 640) / 640,
     size: 0.6 + ((i * 29) % 100) / 90,
@@ -823,14 +848,14 @@
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
     phaseProgress.textContent = isFinalResult
-      ? "LEVEL 4 UNLOCKED"
+      ? "CHAMPIONSHIP COMPLETE"
       : state.tutorialPhase === 2
         ? `LEVEL 3 · ${state.completedMoves}/${mixedMoveCount}`
         : "STEP 1 / 2";
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Long cosmic run: mixed patterns & recovery")
+      ? (isFinalResult ? `CHAMPIONSHIP RESULTS — ${state.score} PTS` : "Final cosmic championship")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -841,7 +866,7 @@
 
     if (isFinalResult) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; final score ${state.score}`;
+      subStatus.innerHTML = `${state.championshipRank} &mdash; ${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; replay the championship`;
     } else if (isLevelThree() && obstacle && obstacle.recovery) {
       instructionText.textContent = "Recovery space — stabilize speed";
       subStatus.classList.add("state-success");
@@ -961,6 +986,8 @@
     state.laneLockLane = -1;
     state.laneLockTimer = 0;
     state.laneLockWarning = 0;
+    state.championshipComplete = false;
+    state.championshipRank = "";
     state.obstacleIndex = 0;
     state.completedMoves = 0;
     state.warningBeepPlayed = false;
@@ -984,7 +1011,7 @@
     if (state.tutorialPhase === 1 && state.phase === "cleared") {
       resetPhase(2, "ready");
     } else if (state.tutorialPhase === 2 && state.phase === "cleared") {
-      resetPhase(2, "ready");
+      resetPhase(2, "running");
     } else {
       restartTutorial();
     }
@@ -1141,7 +1168,7 @@
       targetSpeed = 0.14; // whisper-slow living atmosphere behind ready state
     } else if (state.phase === "running") {
       const stageBoost = isLevelThree()
-        ? Math.min(0.42, state.completedMoves * 0.035)
+        ? Math.min(0.48, state.completedMoves * 0.038)
         : 0;
       targetSpeed = Math.min(
         FREE_CRUISE_SPEED * (isLevelThree() ? 1.08 : 1),
@@ -1306,6 +1333,13 @@
               state.level2Unlocked = true;
               state.level3Unlocked = true;
               state.level4Unlocked = true;
+              state.championshipComplete = true;
+              state.championshipRank = state.score >= 1800
+                ? "COSMIC CHAMPION"
+                : state.score >= 1200
+                  ? "STAR MASTER"
+                  : "CHAMPIONSHIP FINISHER";
+              audio.playChampionshipFanfare();
               localStorage.setItem("tunnelShiftLevel3Unlocked", "true");
               localStorage.setItem("tunnelShiftLevel4Unlocked", "true");
             }
