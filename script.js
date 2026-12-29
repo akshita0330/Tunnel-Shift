@@ -9,6 +9,7 @@
 
   const instructionText = document.getElementById("instructionText");
   const subStatus = document.getElementById("subStatus");
+  const scoreDisplay = document.getElementById("scoreDisplay");
   const phaseProgress = document.getElementById("phaseProgress");
   const keyGroupLeft = document.getElementById("keyGroupLeft");
   const keyGroupRight = document.getElementById("keyGroupRight");
@@ -22,6 +23,11 @@
   const audioBtn = document.getElementById("audioBtn");
   const audioIconOn = document.getElementById("audioIconOn");
   const audioIconOff = document.getElementById("audioIconOff");
+  const levelMenu = document.getElementById("levelMenu");
+  const levelSelectBtn = document.getElementById("levelSelectBtn");
+  const resumeRunBtn = document.getElementById("resumeRunBtn");
+  const campaignProgress = document.getElementById("campaignProgress");
+  const levelCards = Array.from(document.querySelectorAll(".level-card"));
 
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -642,71 +648,86 @@
   const BASE_CRUISE_SPEED = 0.98; // Moderate, readable approach speed
   const FREE_CRUISE_SPEED = 1.36; // Controlled acceleration after clearing obstacles
 
-  function createObstacles(tutorialPhase) {
-    if (tutorialPhase !== 2) {
-      return [0, 1].map((lane, index) => ({
-        lane,
-        type: index % 2 === 0 ? "stationary" : "moving",
-        d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
-        barrierWhooshPlayed: false,
-        cuePlayed: false,
-        revealed: true,
-        cueD: 7.6,
-        revealD: 6.2,
-        recovery: false,
-        finalWarningPlayed: false,
-        active: true
-      }));
-    }
+  function createObstacles(level, campaignPhase) {
+    const globalPhase = (level - 1) * 5 + campaignPhase;
+    const count = 3 + Math.ceil(globalPhase * 0.4);
+    const typeOrder = level === 1
+      ? ["stationary"]
+      : level === 2
+        ? ["stationary", "moving", "gate"]
+        : level === 3
+          ? ["stationary", "gate", "moving", "gate"]
+          : ["moving", "gate", "stationary", "gate", "moving"];
+    const obstacles = [];
+    let d = OBSTACLE_START_D + 2.4;
 
-    const lanes = [1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0];
-    let d = 8.8;
-    return lanes.map((lane, index) => {
-      const recovery = index === 2 || index === 5 || index === 9 || index === 12;
-      const item = {
-        lane,
-        paired: true,
-        pairIndex: Math.floor(index / 2) + 1,
-        type: index % 5 === 4 ? "gate" : index % 3 === 1 ? "moving" : "stationary",
+    for (let index = 0; index < count; index++) {
+      const recovery = index > 0 && index % 4 === 0;
+      if (index > 0) {
+        d += recovery ? 11.2 : Math.max(5.5, OBSTACLE_GAP_D - level * 0.35 - campaignPhase * 0.12);
+      }
+
+      obstacles.push({
+        lane: (index + campaignPhase + level) % 2,
+        type: typeOrder[(index + campaignPhase - 1) % typeOrder.length],
         d,
+        paired: index > 0 && index % 2 === 1,
+        pairIndex: Math.floor(index / 2) + 1,
         barrierWhooshPlayed: false,
         cuePlayed: false,
-        revealed: false,
-        cueD: 9.2,
-        revealD: 7.0,
+        revealed: level === 1,
+        cueD: level >= 2 ? 10.2 : OBSTACLE_WARNING_D + 1.2,
+        revealD: level === 1 ? 0 : 7.0,
         recovery,
         finalWarningPlayed: false,
         active: true
-      };
-      d += recovery ? 11.2 : 6.8 - Math.min(index * 0.15, 1.25);
-      return item;
-    });
+      });
+    }
+
+    return obstacles;
   }
 
-  function createBoostZones(tutorialPhase) {
-    if (tutorialPhase !== 2) return [];
-    return [
-      { lane: 0, d: 7.2, active: true },
-      { lane: 1, d: 23.0, active: true },
-      { lane: 0, d: 38.8, active: true },
-      { lane: 1, d: 58.0, active: true },
-      { lane: 0, d: 74.0, active: true }
-    ];
+  function createBoostZones(level, obstacles) {
+    if (level < 3) return [];
+    return obstacles
+      .filter((obstacle, index) => index > 1 && index % (level === 3 ? 4 : 3) === 0)
+      .map((obstacle) => ({
+        lane: 1 - obstacle.lane,
+        d: obstacle.d + 2.2,
+        active: true
+      }));
   }
 
-  function createLaneLocks(tutorialPhase) {
-    if (tutorialPhase !== 2) return [];
-    return [
-      { lane: 0, d: 13.2, active: true, warningPlayed: false },
-      { lane: 1, d: 30.5, active: true, warningPlayed: false },
-      { lane: 0, d: 47.0, active: true, warningPlayed: false },
-      { lane: 1, d: 64.0, active: true, warningPlayed: false }
-    ];
+  function createLaneLocks(level, obstacles) {
+    if (level < 3) return [];
+    return obstacles
+      .filter((obstacle, index) => index > 1 && index % (level === 3 ? 5 : 4) === 0)
+      .map((obstacle) => ({
+        lane: obstacle.lane,
+        d: obstacle.d + 2.5,
+        active: true,
+        warningPlayed: false
+      }));
   }
+
+  const savedUnlockedLevel = Number.parseInt(localStorage.getItem("tunnelShiftUnlockedLevel") || "1", 10);
+  const savedCampaignLevel = Number.parseInt(localStorage.getItem("tunnelShiftCampaignLevel") || "1", 10);
+  const savedCampaignPhase = Number.parseInt(localStorage.getItem("tunnelShiftCampaignPhase") || "1", 10);
+  const savedCompletedPhases = Number.parseInt(localStorage.getItem("tunnelShiftCompletedPhases") || "0", 10);
+  const initialUnlockedLevel = Number.isFinite(savedUnlockedLevel) ? Math.min(4, Math.max(1, savedUnlockedLevel)) : 1;
+  const initialLevel = Number.isFinite(savedCampaignLevel)
+    ? Math.min(initialUnlockedLevel, Math.max(1, savedCampaignLevel))
+    : 1;
+  const initialCampaignPhase = Number.isFinite(savedCampaignPhase) ? Math.min(5, Math.max(1, savedCampaignPhase)) : 1;
+  const initialObstacles = createObstacles(initialLevel, initialCampaignPhase);
 
   const state = {
-    phase: "ready", // 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
-    tutorialPhase: 1,
+    phase: "menu", // 'menu' | 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
+    tutorialPhase: initialLevel,
+    campaignPhase: initialCampaignPhase,
+    unlockedLevel: initialUnlockedLevel,
+    completedPhases: Number.isFinite(savedCompletedPhases) ? Math.min(20, Math.max(0, savedCompletedPhases)) : 0,
+    phaseBeforeMenu: "ready",
     targetLane: 0, // 0 = left, 1 = right
     lanePos: 0, // smoothly eases 0 -> 1 (left -> right)
     laneVel: 0,
@@ -717,11 +738,11 @@
     scrollOffset: 0,
     tunnelRotation: 0,
     elapsed: 0,
-    obstacles: createObstacles(1),
-    boostZones: [],
+    obstacles: initialObstacles,
+    boostZones: createBoostZones(initialLevel, initialObstacles),
     boostTimer: 0,
     boostFlash: 0,
-    laneLocks: [],
+    laneLocks: createLaneLocks(initialLevel, initialObstacles),
     laneLockLane: -1,
     laneLockTimer: 0,
     laneLockWarning: 0,
@@ -729,13 +750,10 @@
     championshipRank: "",
     obstacleIndex: 0,
     completedMoves: 0,
-    score: 0,
-    scoreAtStepStart: 0,
+    score: Number.parseInt(localStorage.getItem("tunnelShiftCampaignScore") || "0", 10) || 0,
+    scoreAtStepStart: Number.parseInt(localStorage.getItem("tunnelShiftCampaignScore") || "0", 10) || 0,
     totalObstaclesCleared: 0,
     obstaclesClearedAtStepStart: 0,
-    level2Unlocked: false,
-    level3Unlocked: localStorage.getItem("tunnelShiftLevel3Unlocked") === "true",
-    level4Unlocked: localStorage.getItem("tunnelShiftLevel4Unlocked") === "true",
     warningBeepPlayed: false,
     passPulse: 0, // glowing ripple when clearing obstacle
     passLane: 1,
@@ -743,6 +761,7 @@
     switchFlash: 0, // brief glow trail on lane switch
     switchDir: 0
   };
+  document.documentElement.dataset.level = String(initialLevel);
 
   // Cyan-purple tunnel particles drift toward the viewer.
   const motes = Array.from({ length: 24 }, (_, i) => ({
@@ -817,7 +836,34 @@
   }
 
   function isLevelThree() {
-    return state.tutorialPhase === 2;
+    return state.tutorialPhase >= 3;
+  }
+
+  function levelName(level) {
+    return ["", "Neon Starter", "Velocity Rush", "Gravity Pulse", "Quantum Overdrive"][level];
+  }
+
+  function syncLevelMenu() {
+    const completeCount = Math.min(20, state.completedPhases);
+    campaignProgress.textContent = `${completeCount} / 20 PHASES CLEARED`;
+    resumeRunBtn.textContent = state.tutorialPhase === 4 && state.campaignPhase === 5 && state.phase === "cleared"
+      ? "REPLAY CHAMPIONSHIP"
+      : `RESUME ${levelName(state.tutorialPhase).toUpperCase()} · PHASE ${state.campaignPhase}`;
+
+    levelCards.forEach((card) => {
+      const level = Number(card.dataset.level);
+      const status = card.querySelector(".level-status");
+      const locked = level > state.unlockedLevel;
+      card.disabled = locked;
+      if (locked) {
+        status.textContent = "LOCKED · CLEAR PREVIOUS LEVEL";
+      } else if (state.completedPhases >= level * 5) {
+        status.textContent = "COMPLETE · REPLAY AVAILABLE";
+      } else {
+        const clearedInLevel = Math.max(0, Math.min(5, state.completedPhases - (level - 1) * 5));
+        status.textContent = `UNLOCKED · ${clearedInLevel}/5 PHASES`;
+      }
+    });
   }
 
   function obstacleName(obstacle) {
@@ -840,23 +886,31 @@
     const isReady = state.phase === "ready";
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
-    const isFinalResult = state.tutorialPhase === 2 && isCleared;
-    const mixedMoveCount = state.tutorialPhase === 2 ? state.obstacles.length : 2;
+    const isFinalResult = state.tutorialPhase === 4 && state.campaignPhase === 5 && isCleared;
+    const isLevelComplete = state.campaignPhase === 5 && isCleared;
+    const phaseCount = state.obstacles.length;
     const obstacle = currentObstacle();
     const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
+    levelMenu.hidden = state.phase !== "menu";
+    syncLevelMenu();
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
+    scoreDisplay.textContent = `${state.score.toLocaleString()} PTS`;
     phaseProgress.textContent = isFinalResult
-      ? "CHAMPIONSHIP COMPLETE"
-      : state.tutorialPhase === 2
-        ? `LEVEL 3 · ${state.completedMoves}/${mixedMoveCount}`
-        : "STEP 1 / 2";
-    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
+      ? "CHAMPION RESULTS"
+      : `LEVEL ${state.tutorialPhase} · PHASE ${state.campaignPhase}/5`;
+    continueReplayLabel.textContent = isFinalResult
+      ? "REPLAY CHAMPIONSHIP"
+      : isLevelComplete
+        ? `UNLOCK ${levelName(state.tutorialPhase + 1).toUpperCase()}`
+        : "NEXT PHASE";
 
-    instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `CHAMPIONSHIP RESULTS — ${state.score} PTS` : "Final cosmic championship")
-      : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
+    instructionText.textContent = isFinalResult
+      ? `CHAMPIONSHIP RESULTS — ${state.score} PTS`
+      : isLevelComplete
+        ? `${levelName(state.tutorialPhase)} complete`
+        : `${levelName(state.tutorialPhase)} · Phase ${state.campaignPhase}`;
 
     subStatus.classList.remove("state-warn", "state-success");
     keyGroupRight.classList.remove("hint-pulse");
@@ -866,18 +920,21 @@
 
     if (isFinalResult) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = `${state.championshipRank} &mdash; ${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; replay the championship`;
-    } else if (isLevelThree() && obstacle && obstacle.recovery) {
+      subStatus.innerHTML = `${state.championshipRank} &mdash; 20 / 20 PHASES &mdash; <strong>CAMPAIGN COMPLETE</strong> &mdash; replay championship or choose a level`;
+    } else if (isLevelComplete) {
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = `${levelName(state.tutorialPhase)} cleared &mdash; <strong>${state.tutorialPhase < 4 ? `${levelName(state.tutorialPhase + 1)} unlocked` : "CHAMPIONSHIP COMPLETE"}</strong>`;
+    } else if (state.tutorialPhase >= 3 && obstacle && obstacle.recovery && obstacle.d > 12) {
       instructionText.textContent = "Recovery space — stabilize speed";
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = `Recovery zone &mdash; prepare for pattern ${state.completedMoves + 1} of ${mixedMoveCount}`;
-    } else if (isLevelThree() && state.laneLockTimer > 0) {
+      subStatus.innerHTML = `Recovery gap &mdash; prepare for phase ${state.campaignPhase} hazard ${state.completedMoves + 1}/${phaseCount}`;
+    } else if (state.tutorialPhase >= 3 && state.laneLockTimer > 0) {
       const safeLane = 1 - state.laneLockLane;
       instructionText.textContent = "Lane lock — stay on the safe route";
       subStatus.classList.add("state-warn");
       subStatus.innerHTML = `${laneName(state.laneLockLane)} lane locked &mdash; keep ${laneName(safeLane)} lane for ${state.laneLockTimer.toFixed(1)}s`;
       showLaneHint(safeLane);
-    } else if (isLevelThree() && state.laneLockWarning > 0) {
+    } else if (state.tutorialPhase >= 3 && state.laneLockWarning > 0) {
       const nextLock = state.laneLocks.find((lock) => lock.active && lock.warningPlayed);
       if (nextLock) {
         instructionText.textContent = "Lane-lock warning — prepare to switch";
@@ -885,33 +942,30 @@
         subStatus.innerHTML = `${laneName(nextLock.lane)} lane will lock &mdash; move to ${laneName(1 - nextLock.lane)} now`;
         showLaneHint(1 - nextLock.lane);
       }
-    } else if (isLevelThree() && state.boostTimer > 0) {
+    } else if (state.tutorialPhase >= 3 && state.boostTimer > 0) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `<strong>BOOST ACTIVE</strong> &mdash; ${state.boostTimer.toFixed(1)}s &mdash; hold your lane`;
-    } else if (isLevelThree() && obstacle && obstacle.cuePlayed && !obstacle.revealed) {
+    } else if (state.tutorialPhase >= 2 && obstacle && obstacle.cuePlayed && !obstacle.revealed) {
       const safeLane = 1 - obstacle.lane;
       instructionText.textContent = "Gate illuminated — switch lane";
       subStatus.classList.add("state-warn");
       subStatus.innerHTML = `Paired-route warning &mdash; switch ${laneName(safeLane)} before the obstacle appears`;
       showLaneHint(safeLane);
-    } else if (state.tutorialPhase === 1 && isCleared) {
-      subStatus.classList.add("state-success");
-      subStatus.innerHTML = "First pair clear &mdash; tap <strong>MIXED CHALLENGE</strong>";
-    } else if (state.tutorialPhase === 2 && isPaused) {
+    } else if (state.tutorialPhase >= 2 && isPaused) {
       const safeLane = 1 - obstacle.lane;
       subStatus.classList.add("state-warn");
-      subStatus.innerHTML = `${obstacleName(obstacle)} ahead &mdash; move ${state.completedMoves + 1} of ${mixedMoveCount}: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `${obstacleName(obstacle)} ahead &mdash; hazard ${state.completedMoves + 1}/${phaseCount}: switch ${laneName(safeLane)} ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
       showLaneHint(safeLane);
-    } else if (state.tutorialPhase === 2 && isReady) {
+    } else if (state.tutorialPhase >= 2 && isReady) {
       const safeLane = obstacle ? 1 - obstacle.lane : 1;
-      subStatus.innerHTML = `Move 1 of ${mixedMoveCount}: ${obstacleName(obstacle)} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `${obstacleName(obstacle)} · ${state.completedMoves + 1}/${phaseCount} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)}`;
       showLaneHint(safeLane);
-    } else if (state.tutorialPhase === 2 && obstacle && needsSwitch) {
+    } else if (state.tutorialPhase >= 2 && obstacle && needsSwitch) {
       const safeLane = 1 - obstacle.lane;
-      subStatus.innerHTML = `Move ${state.completedMoves + 1} of ${mixedMoveCount}: ${obstacleName(obstacle)} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `${obstacleName(obstacle)} · ${state.completedMoves + 1}/${phaseCount} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)}`;
       showLaneHint(safeLane);
-    } else if (state.tutorialPhase === 2 && obstacle) {
-      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of ${mixedMoveCount} &bull; <strong>R</strong> restarts`;
+    } else if (state.tutorialPhase >= 2 && obstacle) {
+      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear hazard ${state.completedMoves + 1}/${phaseCount} &bull; <strong>R</strong> restarts`;
     } else if (isReady) {
       subStatus.innerHTML = "Press <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
       showLaneHint(1);
@@ -947,6 +1001,7 @@
   // Actions / Tutorial State Machine
   // ---------------------------------------------------------------------------
   function startTutorial() {
+    if (state.phase !== "ready") return;
     audio.init();
     if (state.phase === "ready") {
       state.phase = "running";
@@ -955,39 +1010,43 @@
     }
   }
 
-  function resetPhase(tutorialPhase, runtimePhase) {
-    if (tutorialPhase === 1) {
+  function persistCampaign() {
+    localStorage.setItem("tunnelShiftUnlockedLevel", String(state.unlockedLevel));
+    localStorage.setItem("tunnelShiftCampaignLevel", String(state.tutorialPhase));
+    localStorage.setItem("tunnelShiftCampaignPhase", String(state.campaignPhase));
+    localStorage.setItem("tunnelShiftCampaignScore", String(state.score));
+    localStorage.setItem("tunnelShiftCompletedPhases", String(state.completedPhases));
+  }
+
+  function resetPhase(level, campaignPhase, runtimePhase, preserveCampaign) {
+    if (!preserveCampaign) {
       state.score = 0;
-      state.scoreAtStepStart = 0;
       state.totalObstaclesCleared = 0;
-      state.obstaclesClearedAtStepStart = 0;
-    } else if (runtimePhase === "ready") {
-      state.scoreAtStepStart = state.score;
-      state.obstaclesClearedAtStepStart = state.totalObstaclesCleared;
-    } else {
-      state.score = state.scoreAtStepStart;
-      state.totalObstaclesCleared = state.obstaclesClearedAtStepStart;
     }
 
-    state.tutorialPhase = tutorialPhase;
+    state.tutorialPhase = level;
+    state.campaignPhase = campaignPhase;
     state.phase = runtimePhase;
-    state.targetLane = tutorialPhase === 2 ? 1 : 0;
+    state.phaseBeforeMenu = runtimePhase;
+    state.targetLane = (level + campaignPhase) % 2;
     state.lanePos = state.targetLane;
     state.laneVel = 0;
     state.tilt = 0;
     state.speed = runtimePhase === "ready" ? 0 : 0.25;
     state.scrollOffset = 0;
     state.tunnelRotation = 0;
-    state.obstacles = createObstacles(tutorialPhase);
-    state.boostZones = createBoostZones(tutorialPhase);
+    state.obstacles = createObstacles(level, campaignPhase);
+    state.boostZones = createBoostZones(level, state.obstacles);
     state.boostTimer = 0;
     state.boostFlash = 0;
-    state.laneLocks = createLaneLocks(tutorialPhase);
+    state.laneLocks = createLaneLocks(level, state.obstacles);
     state.laneLockLane = -1;
     state.laneLockTimer = 0;
     state.laneLockWarning = 0;
     state.championshipComplete = false;
     state.championshipRank = "";
+    state.scoreAtStepStart = state.score;
+    state.obstaclesClearedAtStepStart = state.totalObstaclesCleared;
     state.obstacleIndex = 0;
     state.completedMoves = 0;
     state.warningBeepPlayed = false;
@@ -996,28 +1055,85 @@
     state.warnPulse = 0;
     state.switchFlash = 0;
     state.switchDir = 0;
+    document.documentElement.dataset.level = String(level);
+    persistCampaign();
     syncUI();
   }
 
   function restartTutorial() {
+    if (state.phase === "menu") return;
     audio.init();
     if (isLevelThree()) audio.playTransition();
-    resetPhase(state.tutorialPhase, "running");
+    state.score = state.scoreAtStepStart;
+    state.totalObstaclesCleared = state.obstaclesClearedAtStepStart;
+    resetPhase(state.tutorialPhase, state.campaignPhase, "running", true);
   }
 
   function continueTutorial() {
     audio.init();
     audio.playTransition();
-    if (state.tutorialPhase === 1 && state.phase === "cleared") {
-      resetPhase(2, "ready");
-    } else if (state.tutorialPhase === 2 && state.phase === "cleared") {
-      resetPhase(2, "running");
-    } else {
+    if (state.phase !== "cleared") {
       restartTutorial();
+      return;
+    }
+
+    if (state.tutorialPhase === 4 && state.campaignPhase === 5) {
+      resetPhase(1, 1, "ready", false);
+      return;
+    }
+
+    if (state.campaignPhase < 5) {
+      resetPhase(state.tutorialPhase, state.campaignPhase + 1, "ready", true);
+      return;
+    }
+
+    state.unlockedLevel = Math.max(state.unlockedLevel, state.tutorialPhase + 1);
+    localStorage.setItem("tunnelShiftUnlockedLevel", String(state.unlockedLevel));
+    resetPhase(state.tutorialPhase + 1, 1, "ready", true);
+  }
+
+  function openLevelMenu() {
+    state.phaseBeforeMenu = state.phase === "menu" ? "ready" : state.phase;
+    state.phase = "menu";
+    syncUI();
+  }
+
+  function resumeCampaign() {
+    audio.init();
+    if (state.phaseBeforeMenu === "menu" || state.phaseBeforeMenu === "ready") {
+      resetPhase(state.tutorialPhase, state.campaignPhase, "ready", true);
+    } else {
+      state.phase = state.phaseBeforeMenu;
+      syncUI();
     }
   }
 
+  function selectLevel(level) {
+    if (level > state.unlockedLevel) return;
+    audio.init();
+    resetPhase(level, 1, "ready", false);
+  }
+
+  function recordPhaseClear() {
+    const clearedTotal = (state.tutorialPhase - 1) * 5 + state.campaignPhase;
+    state.completedPhases = Math.max(state.completedPhases, clearedTotal);
+    if (state.campaignPhase === 5 && state.tutorialPhase < 4) {
+      state.unlockedLevel = Math.max(state.unlockedLevel, state.tutorialPhase + 1);
+    }
+    if (state.tutorialPhase === 4 && state.campaignPhase === 5) {
+      state.championshipComplete = true;
+      state.championshipRank = state.score >= 1800
+        ? "COSMIC CHAMPION"
+        : state.score >= 1200
+          ? "STAR MASTER"
+          : "CHAMPIONSHIP FINISHER";
+      audio.playChampionshipFanfare();
+    }
+    persistCampaign();
+  }
+
   function switchLane(target) {
+    if (state.phase === "menu" || state.phase === "cleared") return;
     audio.init();
 
     // Pressing any movement key on the ready state starts seamlessly!
@@ -1070,12 +1186,15 @@
       e.preventDefault();
       switchLane(1);
     } else if (code === "Space" || code === "Enter") {
-      if (state.phase === "ready") {
+      if (state.phase === "menu") {
+        e.preventDefault();
+        resumeCampaign();
+      } else if (state.phase === "ready") {
         e.preventDefault();
         startTutorial();
       }
     } else if (code === "KeyR") {
-      restartTutorial();
+      if (state.phase !== "menu") restartTutorial();
     }
   });
 
@@ -1092,6 +1211,11 @@
   startBtn.addEventListener("click", startTutorial);
   continueReplayBtn.addEventListener("click", continueTutorial);
   replayBtn.addEventListener("click", restartTutorial);
+  levelSelectBtn.addEventListener("click", openLevelMenu);
+  resumeRunBtn.addEventListener("click", resumeCampaign);
+  levelCards.forEach((card) => {
+    card.addEventListener("click", () => selectLevel(Number(card.dataset.level)));
+  });
 
   audioBtn.addEventListener("click", () => {
     const on = audio.toggle();
@@ -1173,12 +1297,12 @@
       targetSpeed = Math.min(
         FREE_CRUISE_SPEED * (isLevelThree() ? 1.08 : 1),
         BASE_CRUISE_SPEED
-          + state.totalObstaclesCleared * (state.tutorialPhase === 2 ? 0.12 : 0.08)
+          + state.totalObstaclesCleared * (state.tutorialPhase >= 2 ? 0.1 : 0.07)
           + Math.min(state.elapsed * 0.018, 0.18)
           + stageBoost
       );
 
-      if (obstacle && obstacle.recovery) {
+      if (obstacle && obstacle.recovery && obstacle.d > 12) {
         targetSpeed = Math.min(targetSpeed, 0.82);
       }
 
@@ -1283,13 +1407,13 @@
 
       const nextObstacle = currentObstacle();
       if (state.phase === "running" && nextObstacle && nextObstacle.active) {
-        if (isLevelThree() && nextObstacle.d <= nextObstacle.cueD && !nextObstacle.cuePlayed) {
+        if (state.tutorialPhase >= 2 && nextObstacle.d <= nextObstacle.cueD && !nextObstacle.cuePlayed) {
           nextObstacle.cuePlayed = true;
           audio.playGateCue();
           audio.playWarningBeep();
           syncUI();
         }
-        if (isLevelThree() && nextObstacle.d <= nextObstacle.revealD) {
+        if (state.tutorialPhase >= 2 && nextObstacle.d <= nextObstacle.revealD) {
           nextObstacle.revealed = true;
         }
 
@@ -1329,20 +1453,7 @@
 
           if (!currentObstacle()) {
             state.phase = "cleared";
-            if (state.tutorialPhase === 2) {
-              state.level2Unlocked = true;
-              state.level3Unlocked = true;
-              state.level4Unlocked = true;
-              state.championshipComplete = true;
-              state.championshipRank = state.score >= 1800
-                ? "COSMIC CHAMPION"
-                : state.score >= 1200
-                  ? "STAR MASTER"
-                  : "CHAMPIONSHIP FINISHER";
-              audio.playChampionshipFanfare();
-              localStorage.setItem("tunnelShiftLevel3Unlocked", "true");
-              localStorage.setItem("tunnelShiftLevel4Unlocked", "true");
-            }
+            recordPhaseClear();
           }
           syncUI();
         } else if (passed && !laneCleared) {
