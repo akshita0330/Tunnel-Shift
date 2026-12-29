@@ -495,6 +495,8 @@
     targetLane: 0, // 0 = left, 1 = right
     lanePos: 0, // smoothly eases 0 -> 1 (left -> right)
     laneVel: 0,
+    cameraX: 0,
+    cameraY: 0,
     tilt: 0, // visual roll angle during lane shift
     speed: 0,
     scrollOffset: 0,
@@ -559,8 +561,9 @@
   function project(laneX, d, elev = 0) {
     const safeD = Math.max(-0.5, d);
     const scale = D_CAMERA / (D_CAMERA + safeD);
-    const x = vw * 0.5 + laneX * trackHalfWidth * scale;
-    const y = horizonY + (baseY - horizonY) * scale - elev * trackHalfWidth * scale;
+    const x = vw * 0.5 + (laneX - state.cameraX) * trackHalfWidth * scale;
+    const y = horizonY + (baseY - horizonY) * scale
+      - elev * trackHalfWidth * scale + state.cameraY * trackHalfWidth * scale;
     return { x, y, scale };
   }
 
@@ -841,6 +844,11 @@
     const accel = diff * springK - state.laneVel * dampC;
     state.laneVel += accel * dt;
     state.lanePos += state.laneVel * dt;
+
+    const cameraTargetX = (state.lanePos - 0.5) * 0.14;
+    state.cameraX += (cameraTargetX - state.cameraX) * Math.min(1, dt * 4.5);
+    const cameraTargetY = Math.sin(state.elapsed * 1.1) * 0.006;
+    state.cameraY += (cameraTargetY - state.cameraY) * Math.min(1, dt * 3.5);
 
     // Keep visual tilt proportional to horizontal velocity
     const targetTilt = Math.max(-0.22, Math.min(0.22, state.laneVel * 0.08));
@@ -1334,12 +1342,61 @@
     ctx.restore();
   }
 
+  function obstacleSway(obstacle) {
+    return Math.sin(state.elapsed * 0.65 + obstacle.d * 0.2) * 0.08;
+  }
+
+  function drawGate(obstacle) {
+    const d = obstacle.d;
+    if (d < -0.15 || d > D_FAR) return;
+
+    const laneCenter = obstacle.lane === 0 ? -0.5 : 0.5;
+    const sway = obstacleSway(obstacle);
+    const leftX = laneCenter - 0.4 + sway;
+    const rightX = laneCenter + 0.4 + sway;
+    const alpha = d < 0.2 ? Math.max(0, (d + 0.15) / 0.35) : 1;
+    const bottomLeft = project(leftX, d, 0);
+    const bottomRight = project(rightX, d, 0);
+    const topLeft = project(leftX, d, 1.52);
+    const topRight = project(rightX, d, 1.52);
+    const crown = project(laneCenter + sway, d, 1.72);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.moveTo(bottomLeft.x, bottomLeft.y);
+    ctx.lineTo(topLeft.x, topLeft.y);
+    ctx.quadraticCurveTo(crown.x, crown.y, topRight.x, topRight.y);
+    ctx.lineTo(bottomRight.x, bottomRight.y);
+    ctx.strokeStyle = "rgba(255, 82, 194, 0.96)";
+    ctx.lineWidth = Math.max(1.5, bottomLeft.scale * 4.2);
+    ctx.shadowColor = "rgba(255, 63, 197, 0.92)";
+    ctx.shadowBlur = Math.max(8, bottomLeft.scale * 18);
+    ctx.stroke();
+
+    const leftReflectBottom = project(leftX + 0.035, d, 0.03);
+    const leftReflectTop = project(leftX + 0.035, d, 1.46);
+    const rightReflectBottom = project(rightX - 0.035, d, 0.03);
+    const rightReflectTop = project(rightX - 0.035, d, 1.46);
+    ctx.beginPath();
+    ctx.moveTo(leftReflectBottom.x, leftReflectBottom.y);
+    ctx.lineTo(leftReflectTop.x, leftReflectTop.y);
+    ctx.moveTo(rightReflectBottom.x, rightReflectBottom.y);
+    ctx.lineTo(rightReflectTop.x, rightReflectTop.y);
+    ctx.strokeStyle = "rgba(70, 166, 255, 0.9)";
+    ctx.lineWidth = Math.max(0.8, bottomLeft.scale * 1.8);
+    ctx.shadowColor = "rgba(70, 166, 255, 0.85)";
+    ctx.shadowBlur = Math.max(3, bottomLeft.scale * 9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawObstacle(obstacle) {
     const d = obstacle.d;
     if (d < -0.15 || d > D_FAR) return;
 
     const laneOffset = obstacle.lane === 0 ? 0 : 1;
-    const laneSway = Math.sin(state.elapsed * 0.65 + obstacle.d * 0.2) * 0.11;
+    const laneSway = obstacleSway(obstacle);
     const xL = -0.87 + laneOffset + laneSway;
     const xR = -0.13 + laneOffset + laneSway;
     const height = 0.72;
@@ -1487,6 +1544,11 @@
     ctx.fillRect(frontTL.x + frontW * 0.14, frontTL.y + frontH * 0.08, frontW * 0.72, Math.max(2, frontH * 0.075));
 
     ctx.restore();
+  }
+
+  function drawGateAndBarrier(obstacle) {
+    drawGate(obstacle);
+    drawObstacle(obstacle);
   }
 
   function drawPlayerVehicle() {
@@ -1667,11 +1729,11 @@
       .sort((a, b) => b.d - a.d);
     activeObstacles
       .filter((obstacle) => obstacle.d >= D_PLAYER)
-      .forEach(drawObstacle);
+      .forEach(drawGateAndBarrier);
     drawPlayerVehicle();
     activeObstacles
       .filter((obstacle) => obstacle.d < D_PLAYER)
-      .forEach(drawObstacle);
+      .forEach(drawGateAndBarrier);
   }
 
   // ---------------------------------------------------------------------------
