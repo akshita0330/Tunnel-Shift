@@ -1,0 +1,1354 @@
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // DOM References
+  // ---------------------------------------------------------------------------
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+
+  const instructionText = document.getElementById("instructionText");
+  const subStatus = document.getElementById("subStatus");
+  const keyGroupLeft = document.getElementById("keyGroupLeft");
+  const keyGroupRight = document.getElementById("keyGroupRight");
+
+  const leftBtn = document.getElementById("leftBtn");
+  const rightBtn = document.getElementById("rightBtn");
+  const startBtn = document.getElementById("startBtn");
+  const continueReplayBtn = document.getElementById("continueReplayBtn");
+  const replayBtn = document.getElementById("replayBtn");
+  const audioBtn = document.getElementById("audioBtn");
+  const audioIconOn = document.getElementById("audioIconOn");
+  const audioIconOff = document.getElementById("audioIconOff");
+
+  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ---------------------------------------------------------------------------
+  // Synthesized Web Audio Engine (Music + Engine Hum + Soft Lane-Switch SFX)
+  // ---------------------------------------------------------------------------
+  class TunnelAudio {
+    constructor() {
+      this.ctx = null;
+      this.masterGain = null;
+      this.musicGain = null;
+      this.engineGain = null;
+      this.sfxGain = null;
+      this.noiseBuffer = null;
+
+      this.engineOsc1 = null;
+      this.engineOsc2 = null;
+      this.engineFilter = null;
+
+      this.enabled = true;
+      this.started = false;
+      this.musicTimer = null;
+      this.stepIndex = 0;
+
+      // Gentle ambient chord progression: Am9 -> Fmaj7 -> Cmaj7 -> G6
+      this.chords = [
+        { bass: 55.0, pad: [220.0, 261.63, 329.63, 392.0, 493.88], arp: [329.63, 392.0, 493.88, 523.25] },
+        { bass: 43.65, pad: [174.61, 220.0, 261.63, 329.63], arp: [261.63, 329.63, 392.0, 440.0] },
+        { bass: 65.41, pad: [261.63, 329.63, 392.0, 493.88], arp: [329.63, 392.0, 493.88, 659.25] },
+        { bass: 49.0, pad: [196.0, 246.94, 293.66, 329.63], arp: [293.66, 329.63, 392.0, 493.88] }
+      ];
+    }
+
+    init() {
+      if (this.started) {
+        if (this.ctx && this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.enabled ? 0.85 : 0.0;
+      this.masterGain.connect(this.ctx.destination);
+
+      // Gentle master limiter/softener feel using low-volume buses
+      this.musicGain = this.ctx.createGain();
+      this.musicGain.gain.value = 0.28;
+      this.musicGain.connect(this.masterGain);
+
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = 0.42;
+      this.sfxGain.connect(this.masterGain);
+
+      this.engineGain = this.ctx.createGain();
+      this.engineGain.gain.value = 0.0;
+      this.engineGain.connect(this.masterGain);
+
+      // Subtle stereo-like delay for the music arp
+      this.delayNode = this.ctx.createDelay(0.6);
+      this.delayNode.delayTime.value = 0.34;
+      this.delayFeedback = this.ctx.createGain();
+      this.delayFeedback.gain.value = 0.28;
+      this.delayFilter = this.ctx.createBiquadFilter();
+      this.delayFilter.type = "lowpass";
+      this.delayFilter.frequency.value = 1200;
+      this.delayNode.connect(this.delayFilter);
+      this.delayFilter.connect(this.delayFeedback);
+      this.delayFeedback.connect(this.delayNode);
+      this.delayFilter.connect(this.musicGain);
+
+      // Pre-generate soft noise buffer for lane-switch air whoosh
+      const bufferSize = this.ctx.sampleRate * 0.5;
+      this.noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        data[i] = (lastOut + 0.04 * white) / 1.04;
+        lastOut = data[i];
+        data[i] *= 2.4;
+      }
+
+      this._startEngineHum();
+      this._startMusicSequencer();
+      this.started = true;
+    }
+
+    _startEngineHum() {
+      const now = this.ctx.currentTime;
+      this.engineFilter = this.ctx.createBiquadFilter();
+      this.engineFilter.type = "lowpass";
+      this.engineFilter.frequency.value = 185;
+      this.engineFilter.Q.value = 2.0;
+
+      const osc1 = this.ctx.createOscillator();
+      osc1.type = "triangle";
+      osc1.frequency.setValueAtTime(58, now);
+
+      const osc2 = this.ctx.createOscillator();
+      osc2.type = "sine";
+      osc2.frequency.setValueAtTime(116.6, now);
+
+      const osc2Gain = this.ctx.createGain();
+      osc2Gain.gain.value = 0.36;
+
+      osc1.connect(this.engineFilter);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(this.engineFilter);
+      this.engineFilter.connect(this.engineGain);
+
+      osc1.start(now);
+      osc2.start(now);
+
+      this.engineOsc1 = osc1;
+      this.engineOsc2 = osc2;
+
+      this.engineGain.gain.setTargetAtTime(0.085, now, 0.35);
+    }
+
+    updateEngine(speedRatio, shiftIntensity) {
+      if (!this.started || !this.ctx || !this.engineOsc1) return;
+      const now = this.ctx.currentTime;
+      const baseFreq = 54 + speedRatio * 20 + Math.abs(shiftIntensity) * 14;
+      this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.09);
+      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.01, now, 0.09);
+      const cutoff = 165 + speedRatio * 145 + Math.abs(shiftIntensity) * 110;
+      this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.1);
+      const vol = 0.055 + speedRatio * 0.065;
+      this.engineGain.gain.setTargetAtTime(vol, now, 0.18);
+    }
+
+    _startMusicSequencer() {
+      // 86 BPM eighth-notes -> ~348ms per step
+      const stepMs = 348;
+      this._playMusicStep();
+      this.musicTimer = window.setInterval(() => {
+        if (!this.ctx || this.ctx.state !== "running") return;
+        this._playMusicStep();
+      }, stepMs);
+    }
+
+    _playMusicStep() {
+      const now = this.ctx.currentTime;
+      const chordIdx = Math.floor(this.stepIndex / 8) % this.chords.length;
+      const beatInBar = this.stepIndex % 8;
+      const chord = this.chords[chordIdx];
+
+      // Warm sustained pad at start of each bar
+      if (beatInBar === 0) {
+        this._playPad(chord.pad, now, 3.05);
+        this._playBass(chord.bass, now, 2.75);
+      }
+
+      // Gentle soft heartbeat pulse on beats 0 and 4
+      if (beatInBar === 0 || beatInBar === 4) {
+        this._playSoftPulse(now);
+      }
+
+      // Delicate shimmering arpeggio pluck
+      if (beatInBar % 2 === 0 || beatInBar === 7) {
+        const arpIdx = (beatInBar === 7 ? 2 : beatInBar / 2) % chord.arp.length;
+        const freq = chord.arp[arpIdx];
+        this._playPluck(freq, now, beatInBar === 7 ? 0.05 : 0.075);
+      }
+
+      this.stepIndex++;
+    }
+
+    _playPad(notes, startTime, duration) {
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(520, startTime);
+      filter.frequency.linearRampToValueAtTime(860, startTime + duration * 0.45);
+      filter.frequency.linearRampToValueAtTime(480, startTime + duration);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.linearRampToValueAtTime(0.11, startTime + 0.55);
+      env.gain.setValueAtTime(0.095, startTime + duration - 0.8);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      filter.connect(env);
+      env.connect(this.musicGain);
+
+      notes.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i % 2 === 0 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, startTime);
+        osc.detune.setValueAtTime((i - 2) * 3.5, startTime);
+        osc.connect(filter);
+        osc.start(startTime);
+        osc.stop(startTime + duration + 0.05);
+      });
+    }
+
+    _playBass(freq, startTime, duration) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, startTime);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.linearRampToValueAtTime(0.24, startTime + 0.25);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      osc.connect(env);
+      env.connect(this.musicGain);
+      osc.start(startTime);
+      osc.stop(startTime + duration + 0.05);
+    }
+
+    _playPluck(freq, startTime, peak) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, startTime);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.linearRampToValueAtTime(peak, startTime + 0.018);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.62);
+
+      osc.connect(env);
+      env.connect(this.musicGain);
+      env.connect(this.delayNode);
+      osc.start(startTime);
+      osc.stop(startTime + 0.65);
+    }
+
+    _playSoftPulse(startTime) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(92, startTime);
+      osc.frequency.exponentialRampToValueAtTime(38, startTime + 0.16);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.linearRampToValueAtTime(0.16, startTime + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.2);
+
+      osc.connect(env);
+      env.connect(this.musicGain);
+      osc.start(startTime);
+      osc.stop(startTime + 0.22);
+    }
+
+    playLaneSwitch(direction) {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+
+      const now = this.ctx.currentTime;
+
+      // 1) Silky filtered air-whoosh
+      if (this.noiseBuffer) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.Q.value = 1.8;
+        filter.frequency.setValueAtTime(direction > 0 ? 340 : 480, now);
+        filter.frequency.exponentialRampToValueAtTime(direction > 0 ? 1150 : 920, now + 0.09);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.24);
+
+        const nEnv = this.ctx.createGain();
+        nEnv.gain.setValueAtTime(0.0001, now);
+        nEnv.gain.linearRampToValueAtTime(0.22, now + 0.045);
+        nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+        noise.connect(filter);
+        filter.connect(nEnv);
+        nEnv.connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.26);
+      }
+
+      // 2) Soft harmonic glide tone
+      const tone = this.ctx.createOscillator();
+      tone.type = "sine";
+      const startF = direction > 0 ? 329.63 : 440.0;
+      const endF = direction > 0 ? 493.88 : 329.63;
+      tone.frequency.setValueAtTime(startF, now);
+      tone.frequency.exponentialRampToValueAtTime(endF, now + 0.14);
+
+      const tEnv = this.ctx.createGain();
+      tEnv.gain.setValueAtTime(0.0001, now);
+      tEnv.gain.linearRampToValueAtTime(0.14, now + 0.02);
+      tEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+      tone.connect(tEnv);
+      tEnv.connect(this.sfxGain);
+      tone.start(now);
+      tone.stop(now + 0.24);
+    }
+
+    playObstacleCleared() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      const notes = [523.25, 659.25, 783.99, 987.77]; // Cmaj7 gentle rise
+      notes.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = "sine";
+        const t = now + i * 0.07;
+        osc.frequency.setValueAtTime(freq, t);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.11, t + 0.025);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
+
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.68);
+      });
+    }
+
+    playGentlePause() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [220, 196].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = "triangle";
+        const t = now + i * 0.14;
+        osc.frequency.setValueAtTime(freq, t);
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 500;
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.12, t + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+
+        osc.connect(filter);
+        filter.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.28);
+      });
+    }
+
+    toggle() {
+      this.enabled = !this.enabled;
+      if (this.enabled && !this.started) {
+        this.init();
+      } else if (this.masterGain && this.ctx) {
+        this.masterGain.gain.setTargetAtTime(this.enabled ? 0.85 : 0.0, this.ctx.currentTime, 0.06);
+      }
+      return this.enabled;
+    }
+  }
+
+  const audio = new TunnelAudio();
+
+  // ---------------------------------------------------------------------------
+  // Simulation Constants & State
+  // ---------------------------------------------------------------------------
+  const D_CAMERA = 2.65;
+  const D_FAR = 20.0;
+  const D_PLAYER = 0.48;
+  const OBSTACLE_START_D = 5.8;
+  const OBSTACLE_SAFE_STOP_D = D_PLAYER + 1.18;
+  const BASE_CRUISE_SPEED = 0.78; // Slow, calm, forgiving tutorial pace
+  const FREE_CRUISE_SPEED = 1.12; // Still gentle after clearing obstacle
+
+  const state = {
+    phase: "ready", // 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
+    targetLane: 0, // 0 = left, 1 = right
+    lanePos: 0, // smoothly eases 0 -> 1 (left -> right)
+    laneVel: 0,
+    tilt: 0, // visual roll angle during lane shift
+    speed: 0,
+    scrollOffset: 0,
+    elapsed: 0,
+    obstacleD: OBSTACLE_START_D,
+    obstacleActive: true,
+    hasSwitchedOnce: false,
+    passPulse: 0, // glowing ripple when clearing obstacle
+    warnPulse: 0, // soft pulse when paused at obstacle
+    switchFlash: 0, // brief glow trail on lane switch
+    switchDir: 0
+  };
+
+  // Subtle ambient tunnel light motes (strictly subtle & uncluttered)
+  const motes = Array.from({ length: 18 }, (_, i) => ({
+    side: i % 2 === 0 ? -1 : 1,
+    d: (i / 18) * D_FAR,
+    height: 0.18 + ((i * 37) % 100) / 140,
+    radius: 0.7 + ((i * 19) % 100) / 90
+  }));
+
+  // Viewport geometry
+  let vw = 0;
+  let vh = 0;
+  let dpr = 1;
+  let horizonY = 0;
+  let baseY = 0;
+  let trackHalfWidth = 0;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    vw = window.innerWidth;
+    vh = window.innerHeight;
+    canvas.width = Math.round(vw * dpr);
+    canvas.height = Math.round(vh * dpr);
+    canvas.style.width = `${vw}px`;
+    canvas.style.height = `${vh}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Position vanishing point and near road nicely between header and touch controls
+    horizonY = vh * 0.34;
+    baseY = vh * 0.89;
+    trackHalfWidth = Math.min(vw * 0.43, Math.max(210, vh * 0.44));
+  }
+
+  window.addEventListener("resize", resize);
+  resize();
+
+  // Perspective projection: x in [-1, 1] maps outer-left (-1), center (0), outer-right (+1)
+  function project(laneX, d, elev = 0) {
+    const safeD = Math.max(-0.5, d);
+    const scale = D_CAMERA / (D_CAMERA + safeD);
+    const x = vw * 0.5 + laneX * trackHalfWidth * scale;
+    const y = horizonY + (baseY - horizonY) * scale - elev * trackHalfWidth * scale;
+    return { x, y, scale };
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI Synchronization
+  // ---------------------------------------------------------------------------
+  function syncUI() {
+    const isReady = state.phase === "ready";
+    const isPaused = state.phase === "paused_at_obstacle";
+    const isCleared = state.phase === "cleared";
+
+    startBtn.hidden = !isReady;
+    continueReplayBtn.hidden = !isCleared;
+
+    // Keep the required short instruction prominently visible
+    instructionText.textContent = "Switch lanes to avoid obstacles";
+
+    subStatus.classList.remove("state-warn", "state-success");
+    keyGroupRight.classList.remove("hint-pulse");
+    rightBtn.classList.remove("hint-pulse");
+    keyGroupLeft.classList.remove("hint-pulse");
+    leftBtn.classList.remove("hint-pulse");
+
+    if (isReady) {
+      subStatus.innerHTML = "Press <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
+      keyGroupRight.classList.add("hint-pulse");
+      rightBtn.classList.add("hint-pulse");
+    } else if (isPaused) {
+      subStatus.classList.add("state-warn");
+      subStatus.innerHTML = "Obstacle ahead &mdash; switch right with <strong>&rarr;</strong> or <strong>D</strong>";
+      keyGroupRight.classList.add("hint-pulse");
+      rightBtn.classList.add("hint-pulse");
+    } else if (isCleared) {
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = "Nice shift! Lane clear &mdash; keep switching with <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
+    } else if (state.obstacleActive && state.targetLane === 0) {
+      subStatus.innerHTML = "Right lane is clear &mdash; press <strong>&rarr;</strong> or <strong>D</strong>";
+      keyGroupRight.classList.add("hint-pulse");
+      rightBtn.classList.add("hint-pulse");
+    } else {
+      subStatus.innerHTML = "Right lane clear &mdash; cruise past the obstacle";
+    }
+  }
+
+  function flashControl(direction) {
+    const group = direction < 0 ? keyGroupLeft : keyGroupRight;
+    const btn = direction < 0 ? leftBtn : rightBtn;
+    group.classList.add("is-pressed");
+    btn.classList.add("is-pressed");
+    window.setTimeout(() => {
+      group.classList.remove("is-pressed");
+      btn.classList.remove("is-pressed");
+    }, 150);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Actions / Tutorial State Machine
+  // ---------------------------------------------------------------------------
+  function startTutorial() {
+    audio.init();
+    if (state.phase === "ready") {
+      state.phase = "running";
+      syncUI();
+    }
+  }
+
+  function restartTutorial() {
+    audio.init();
+    state.phase = "running";
+    state.targetLane = 0;
+    state.lanePos = 0;
+    state.laneVel = 0;
+    state.tilt = 0;
+    state.speed = 0.25;
+    state.obstacleD = OBSTACLE_START_D;
+    state.obstacleActive = true;
+    state.hasSwitchedOnce = false;
+    state.passPulse = 0;
+    state.warnPulse = 0;
+    state.switchFlash = 0;
+    state.switchDir = 0;
+    syncUI();
+  }
+
+  function switchLane(target) {
+    audio.init();
+
+    // Pressing any movement key on the ready state starts seamlessly!
+    if (state.phase === "ready") {
+      state.phase = "running";
+    }
+
+    const clamped = target <= 0 ? 0 : 1;
+    const dir = clamped === 0 ? -1 : 1;
+    flashControl(dir);
+
+    if (clamped !== state.targetLane) {
+      state.targetLane = clamped;
+      state.hasSwitchedOnce = true;
+      state.switchFlash = 1.0;
+      state.switchDir = dir;
+      audio.playLaneSwitch(dir);
+
+      // Resume gracefully if paused gently in front of the obstacle
+      if (state.phase === "paused_at_obstacle" && clamped === 1) {
+        state.phase = "running";
+      }
+
+      syncUI();
+    } else if (state.phase === "ready") {
+      syncUI();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Input Listeners (Keyboard + Touch Buttons + Canvas Swipe)
+  // ---------------------------------------------------------------------------
+  window.addEventListener("keydown", (e) => {
+    const code = e.code;
+    const key = e.key ? e.key.toLowerCase() : "";
+
+    if (code === "ArrowLeft" || code === "KeyA" || key === "a") {
+      e.preventDefault();
+      switchLane(0);
+    } else if (code === "ArrowRight" || code === "KeyD" || key === "d") {
+      e.preventDefault();
+      switchLane(1);
+    } else if (code === "Space" || code === "Enter") {
+      if (state.phase === "ready") {
+        e.preventDefault();
+        startTutorial();
+      }
+    } else if (code === "KeyR") {
+      restartTutorial();
+    }
+  });
+
+  function bindTouchButton(btn, lane) {
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      switchLane(lane);
+    });
+  }
+
+  bindTouchButton(leftBtn, 0);
+  bindTouchButton(rightBtn, 1);
+
+  startBtn.addEventListener("click", startTutorial);
+  continueReplayBtn.addEventListener("click", restartTutorial);
+  replayBtn.addEventListener("click", restartTutorial);
+
+  audioBtn.addEventListener("click", () => {
+    const on = audio.toggle();
+    audioBtn.setAttribute("aria-pressed", String(on));
+    audioIconOn.hidden = !on;
+    audioIconOff.hidden = on;
+  });
+
+  // Gentle swipe left/right anywhere on the canvas for mobile convenience
+  let touchStartX = null;
+  let touchStartY = null;
+  canvas.addEventListener(
+    "pointerdown",
+    (e) => {
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      audio.init();
+    },
+    { passive: true }
+  );
+
+  canvas.addEventListener(
+    "pointerup",
+    (e) => {
+      if (touchStartX === null || touchStartY === null) return;
+      const dx = e.clientX - touchStartX;
+      const dy = e.clientY - touchStartY;
+      touchStartX = null;
+      touchStartY = null;
+      if (Math.abs(dx) > 28 && Math.abs(dx) > Math.abs(dy)) {
+        switchLane(dx > 0 ? 1 : 0);
+      }
+    },
+    { passive: true }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Simulation Update
+  // ---------------------------------------------------------------------------
+  function update(dt) {
+    state.elapsed += dt;
+
+    // Smooth near-critically-damped lane shift interpolation (crisp, zero wobble)
+    const springK = 120.0;
+    const dampC = 21.0;
+    const diff = state.targetLane - state.lanePos;
+    const accel = diff * springK - state.laneVel * dampC;
+    state.laneVel += accel * dt;
+    state.lanePos += state.laneVel * dt;
+
+    // Keep visual tilt proportional to horizontal velocity
+    const targetTilt = Math.max(-0.22, Math.min(0.22, state.laneVel * 0.08));
+    state.tilt += (targetTilt - state.tilt) * Math.min(1, dt * 12);
+
+    // Decay visual pulses
+    state.passPulse = Math.max(0, state.passPulse - dt * 1.15);
+    state.switchFlash = Math.max(0, state.switchFlash - dt * 2.8);
+
+    // Speed & obstacle progression
+    let targetSpeed = 0;
+
+    if (state.phase === "ready") {
+      targetSpeed = 0.14; // whisper-slow living atmosphere behind ready state
+    } else if (state.phase === "running") {
+      targetSpeed = BASE_CRUISE_SPEED;
+
+      // Forgiving deceleration if approaching the left-lane obstacle without switching
+      if (state.obstacleActive && state.lanePos < 0.56) {
+        const distAhead = state.obstacleD - OBSTACLE_SAFE_STOP_D;
+        if (distAhead < 1.8) {
+          targetSpeed = Math.max(0, BASE_CRUISE_SPEED * (distAhead / 1.8));
+        }
+        if (distAhead <= 0.02) {
+          state.obstacleD = OBSTACLE_SAFE_STOP_D;
+          state.speed = 0;
+          state.phase = "paused_at_obstacle";
+          audio.playGentlePause();
+          syncUI();
+        }
+      }
+    } else if (state.phase === "paused_at_obstacle") {
+      targetSpeed = 0;
+      state.warnPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.2);
+
+      // If the player drifts right out of the blocked lane, resume smoothly
+      if (state.lanePos >= 0.42 && state.targetLane === 1) {
+        state.phase = "running";
+        syncUI();
+      }
+    } else if (state.phase === "cleared") {
+      targetSpeed = FREE_CRUISE_SPEED;
+    }
+
+    const speedLerp = targetSpeed < state.speed ? 4.8 : 2.8;
+    state.speed += (targetSpeed - state.speed) * Math.min(1, dt * speedLerp);
+
+    // Scroll tunnel arches & lane dashes
+    state.scrollOffset = (state.scrollOffset + state.speed * dt) % 2.0;
+
+    // Move ambient wall motes slowly past the viewer
+    for (let i = 0; i < motes.length; i++) {
+      motes[i].d -= state.speed * dt;
+      if (motes[i].d < 0.15) {
+        motes[i].d += D_FAR;
+      }
+    }
+
+    // Move the single stationary obstacle toward the player when running/cleared
+    if ((state.phase === "running" || state.phase === "cleared") && state.obstacleActive) {
+      state.obstacleD -= state.speed * dt;
+
+      // Cleanly passed the obstacle in the clear right lane!
+      if (state.phase === "running" && state.obstacleD < D_PLAYER - 0.18 && state.lanePos >= 0.45) {
+        state.phase = "cleared";
+        state.passPulse = 1.0;
+        audio.playObstacleCleared();
+        syncUI();
+      }
+
+      // Fade out and deactivate obstacle once safely behind the camera
+      if (state.obstacleD < -0.35) {
+        state.obstacleActive = false;
+      }
+    }
+
+    // Update live engine hum pitch & filter
+    audio.updateEngine(Math.min(1, state.speed / FREE_CRUISE_SPEED), state.laneVel * 0.25);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering Helpers
+  // ---------------------------------------------------------------------------
+  function drawBackground() {
+    const bg = ctx.createLinearGradient(0, 0, 0, vh);
+    bg.addColorStop(0, "#020713");
+    bg.addColorStop(0.32, "#07172d");
+    bg.addColorStop(0.55, "#051123");
+    bg.addColorStop(1, "#02060f");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, vw, vh);
+
+    // Calm radial cyan horizon glow at the vanishing point
+    const glowRadius = Math.max(vw, vh) * 0.42;
+    const hGlow = ctx.createRadialGradient(vw * 0.5, horizonY, 2, vw * 0.5, horizonY, glowRadius);
+    hGlow.addColorStop(0, "rgba(0, 234, 255, 0.34)");
+    hGlow.addColorStop(0.24, "rgba(0, 175, 225, 0.14)");
+    hGlow.addColorStop(0.58, "rgba(8, 34, 68, 0.05)");
+    hGlow.addColorStop(1, "rgba(2, 7, 19, 0)");
+    ctx.fillStyle = hGlow;
+    ctx.fillRect(0, 0, vw, vh);
+  }
+
+  function drawTunnelArches() {
+    const archSpacing = 2.0;
+    const count = 11;
+
+    ctx.save();
+    for (let i = count; i >= 0; i--) {
+      const d = i * archSpacing - state.scrollOffset;
+      if (d < 0.05 || d > D_FAR) continue;
+
+      const fade = Math.pow(1 - d / D_FAR, 1.35);
+      const bl = project(-1.02, d, 0);
+      const br = project(1.02, d, 0);
+      const tl = project(-1.08, d, 1.25);
+      const tr = project(1.08, d, 1.25);
+      const crown = project(0, d, 1.68);
+
+      // Soft outer arch rib
+      ctx.beginPath();
+      ctx.moveTo(bl.x, bl.y);
+      ctx.lineTo(tl.x, tl.y);
+      ctx.quadraticCurveTo(crown.x, crown.y, tr.x, tr.y);
+      ctx.lineTo(br.x, br.y);
+
+      ctx.strokeStyle = `rgba(0, 210, 255, ${(fade * 0.28).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, bl.scale * 4.5);
+      ctx.stroke();
+
+      // Subtle inner bright filament
+      ctx.strokeStyle = `rgba(165, 246, 255, ${(fade * 0.2).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.6, bl.scale * 1.4);
+      ctx.stroke();
+    }
+
+    // Subtle side wall light motes drifting toward viewer
+    for (let i = 0; i < motes.length; i++) {
+      const m = motes[i];
+      const p = project(m.side * 1.07, m.d, m.height);
+      const fade = (1 - m.d / D_FAR) * 0.45;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.8, p.scale * m.radius * 2.2), 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(120, 244, 255, ${fade.toFixed(3)})`;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawRoadSurface() {
+    const fl = project(-1.0, D_FAR, 0);
+    const fr = project(1.0, D_FAR, 0);
+    const nr = project(1.0, 0, 0);
+    const nl = project(-1.0, 0, 0);
+
+    // Base dark reflective tunnel deck
+    const roadGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
+    roadGrad.addColorStop(0, "rgba(0, 95, 135, 0.36)");
+    roadGrad.addColorStop(0.28, "rgba(5, 22, 42, 0.94)");
+    roadGrad.addColorStop(1, "rgba(3, 12, 26, 0.98)");
+
+    ctx.beginPath();
+    ctx.moveTo(fl.x, fl.y);
+    ctx.lineTo(fr.x, fr.y);
+    ctx.lineTo(nr.x, nr.y);
+    ctx.lineTo(nl.x, nl.y);
+    ctx.closePath();
+    ctx.fillStyle = roadGrad;
+    ctx.fill();
+
+    // Subtle lane tint separation: very faint cool tint on right clear lane when obstacle ahead
+    if (state.obstacleActive && state.phase !== "cleared") {
+      const fc = project(0, D_FAR, 0);
+      const nc = project(0, 0, 0);
+
+      // Right lane: calm clear glow
+      const rightGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
+      rightGrad.addColorStop(0, "rgba(0, 234, 255, 0.14)");
+      rightGrad.addColorStop(0.6, "rgba(0, 210, 255, 0.05)");
+      rightGrad.addColorStop(1, "rgba(0, 210, 255, 0.02)");
+      ctx.beginPath();
+      ctx.moveTo(fc.x, fc.y);
+      ctx.lineTo(fr.x, fr.y);
+      ctx.lineTo(nr.x, nr.y);
+      ctx.lineTo(nc.x, nc.y);
+      ctx.closePath();
+      ctx.fillStyle = rightGrad;
+      ctx.fill();
+
+      // Left lane: subtle amber caution tint ahead of obstacle when player is in left lane
+      if (state.lanePos < 0.5) {
+        const obsBack = project(-1.0, Math.min(D_FAR, state.obstacleD + 0.1), 0);
+        const obsBackC = project(0, Math.min(D_FAR, state.obstacleD + 0.1), 0);
+        const warnAlpha = state.phase === "paused_at_obstacle" ? 0.12 + state.warnPulse * 0.08 : 0.06;
+        ctx.beginPath();
+        ctx.moveTo(obsBack.x, obsBack.y);
+        ctx.lineTo(obsBackC.x, obsBackC.y);
+        ctx.lineTo(nc.x, nc.y);
+        ctx.lineTo(nl.x, nl.y);
+        ctx.closePath();
+        const lGrad = ctx.createLinearGradient(0, obsBack.y, 0, baseY);
+        lGrad.addColorStop(0, `rgba(255, 140, 56, ${warnAlpha.toFixed(3)})`);
+        lGrad.addColorStop(1, "rgba(255, 140, 56, 0.0)");
+        ctx.fillStyle = lGrad;
+        ctx.fill();
+      }
+    }
+
+    // Pass celebration glow pulse in the right lane
+    if (state.passPulse > 0) {
+      const fc = project(0, D_FAR, 0);
+      const nc = project(0, 0, 0);
+      ctx.beginPath();
+      ctx.moveTo(fc.x, fc.y);
+      ctx.lineTo(fr.x, fr.y);
+      ctx.lineTo(nr.x, nr.y);
+      ctx.lineTo(nc.x, nc.y);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(90, 255, 224, ${(state.passPulse * 0.16).toFixed(3)})`;
+      ctx.fill();
+    }
+
+    // Subtle horizontal distance lines scrolling toward camera
+    const gridSpacing = 1.0;
+    for (let i = 0; i <= 18; i++) {
+      const d = i * gridSpacing - (state.scrollOffset % gridSpacing);
+      if (d < 0.05 || d > D_FAR) continue;
+      const pL = project(-1.0, d, 0);
+      const pR = project(1.0, d, 0);
+      const alpha = Math.pow(1 - d / D_FAR, 1.5) * 0.14;
+      ctx.beginPath();
+      ctx.moveTo(pL.x, pL.y);
+      ctx.lineTo(pR.x, pR.y);
+      ctx.strokeStyle = `rgba(0, 224, 255, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.75, pL.scale * 1.4);
+      ctx.stroke();
+    }
+
+    // Calm directional flow chevrons in the clear right lane while guiding first shift
+    if (state.obstacleActive && state.phase !== "cleared") {
+      drawClearLaneChevrons();
+    }
+
+    // Crisp glowing outer borders + bold center lane divider
+    drawGlowingRail(-1.0, 5.2, "rgba(0, 234, 255, 0.95)", "#e0feff");
+    drawGlowingRail(1.0, 5.2, "rgba(0, 234, 255, 0.95)", "#e0feff");
+    drawCenterDivider();
+  }
+
+  function drawGlowingRail(laneX, nearHalfWidth, glowColor, coreColor) {
+    const pFar = project(laneX, D_FAR, 0);
+    const pNear = project(laneX, 0, 0);
+
+    const drawTaperedBand = (halfW, color, alpha) => {
+      const fW = Math.max(0.4, halfW * pFar.scale * 0.7);
+      const nW = Math.max(0.8, halfW);
+      ctx.beginPath();
+      ctx.moveTo(pFar.x - fW, pFar.y);
+      ctx.lineTo(pFar.x + fW, pFar.y);
+      ctx.lineTo(pNear.x + nW, pNear.y);
+      ctx.lineTo(pNear.x - nW, pNear.y);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.fill();
+    };
+
+    ctx.save();
+    drawTaperedBand(nearHalfWidth * 3.1, glowColor, 0.14);
+    drawTaperedBand(nearHalfWidth * 1.5, glowColor, 0.44);
+    drawTaperedBand(nearHalfWidth * 0.48, coreColor, 0.96);
+    ctx.restore();
+  }
+
+  function drawCenterDivider() {
+    // Twin subtle guide strips + bright luminous dashed center rail clearly separating left & right lanes
+    const pFar = project(0, D_FAR, 0);
+    const pNear = project(0, 0, 0);
+
+    ctx.save();
+    // Soft continuous glow spine
+    ctx.beginPath();
+    ctx.moveTo(pFar.x, pFar.y);
+    ctx.lineTo(pNear.x, pNear.y);
+    ctx.strokeStyle = "rgba(0, 234, 255, 0.22)";
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    // Dashed bright luminous segments moving calmly toward player
+    const segPeriod = 2.0;
+    for (let i = 0; i <= 10; i++) {
+      const dStart = i * segPeriod - state.scrollOffset;
+      const dEnd = dStart + 1.05;
+      if (dEnd < 0.05 || dStart > D_FAR) continue;
+
+      const s = Math.max(0.02, dStart);
+      const e = Math.min(D_FAR, dEnd);
+      const p1 = project(0, s, 0);
+      const p2 = project(0, e, 0);
+      const fade = Math.pow(1 - s / D_FAR, 1.05);
+
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = `rgba(0, 234, 255, ${(fade * 0.85).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.5, p1.scale * 7.5);
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = `rgba(220, 252, 255, ${(fade * 0.96).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.9, p1.scale * 3.0);
+      ctx.lineCap = "round";
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawClearLaneChevrons() {
+    // Three gentle forward chevrons in the clear right lane — calm visual affordance
+    const phase = (state.elapsed * 0.9) % 1.0;
+    const baseDepths = [1.8, 3.8, 5.8];
+
+    ctx.save();
+    for (let i = 0; i < baseDepths.length; i++) {
+      const d = baseDepths[i] - phase * 0.5;
+      const pulse = 0.22 + 0.22 * Math.sin(state.elapsed * 3.2 - i * 1.1);
+      const c = project(0.5, d, 0.01);
+      const tip = project(0.5, d + 0.42, 0.01);
+      const w = 0.16;
+      const left = project(0.5 - w, d - 0.05, 0.01);
+      const right = project(0.5 + w, d - 0.05, 0.01);
+
+      ctx.beginPath();
+      ctx.moveTo(left.x, left.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.lineTo(right.x, right.y);
+      ctx.strokeStyle = `rgba(80, 245, 255, ${(pulse * (1 - d / 10)).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.5, c.scale * 5.0);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawObstacle() {
+    if (!state.obstacleActive) return;
+    const d = state.obstacleD;
+    if (d < -0.15 || d > D_FAR) return;
+
+    // Obstacle fills ~76% of the left lane width (laneX from -0.88 to -0.12)
+    const xL = -0.87;
+    const xR = -0.13;
+    const height = 0.72;
+    const thickness = 0.48;
+
+    const frontBL = project(xL, d, 0);
+    const frontBR = project(xR, d, 0);
+    const frontTL = project(xL, d, height);
+    const frontTR = project(xR, d, height);
+
+    const backBL = project(xL, d + thickness, 0);
+    const backBR = project(xR, d + thickness, 0);
+    const backTL = project(xL, d + thickness, height);
+    const backTR = project(xR, d + thickness, height);
+
+    const alpha = d < 0.2 ? Math.max(0, (d + 0.15) / 0.35) : 1;
+    const pulse = state.phase === "paused_at_obstacle"
+      ? 0.7 + 0.3 * Math.sin(state.elapsed * 5.5)
+      : 0.65 + 0.2 * Math.sin(state.elapsed * 2.8);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Ground contact shadow + warm amber floor reflection
+    const shadowGrad = ctx.createRadialGradient(
+      (frontBL.x + frontBR.x) * 0.5,
+      frontBL.y,
+      4,
+      (frontBL.x + frontBR.x) * 0.5,
+      frontBL.y,
+      (frontBR.x - frontBL.x) * 0.85
+    );
+    shadowGrad.addColorStop(0, `rgba(255, 130, 48, ${(0.36 * pulse).toFixed(3)})`);
+    shadowGrad.addColorStop(0.55, "rgba(0, 0, 0, 0.55)");
+    shadowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = shadowGrad;
+    ctx.beginPath();
+    ctx.ellipse(
+      (frontBL.x + frontBR.x) * 0.5,
+      frontBL.y + frontBL.scale * 10,
+      (frontBR.x - frontBL.x) * 0.82,
+      Math.max(5, frontBL.scale * 22),
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    // Right side visible face (perspective shows inner side facing center divider!)
+    ctx.beginPath();
+    ctx.moveTo(frontBR.x, frontBR.y);
+    ctx.lineTo(backBR.x, backBR.y);
+    ctx.lineTo(backTR.x, backTR.y);
+    ctx.lineTo(frontTR.x, frontTR.y);
+    ctx.closePath();
+    ctx.fillStyle = "#261515";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 140, 56, 0.55)";
+    ctx.lineWidth = Math.max(1, frontBL.scale * 2.2);
+    ctx.stroke();
+
+    // Top beveled face
+    ctx.beginPath();
+    ctx.moveTo(frontTL.x, frontTL.y);
+    ctx.lineTo(frontTR.x, frontTR.y);
+    ctx.lineTo(backTR.x, backTR.y);
+    ctx.lineTo(backTL.x, backTL.y);
+    ctx.closePath();
+    const topGrad = ctx.createLinearGradient(frontTL.x, frontTL.y, backTL.x, backTL.y);
+    topGrad.addColorStop(0, "#4b241d");
+    topGrad.addColorStop(1, "#201014");
+    ctx.fillStyle = topGrad;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(255, 165, 92, ${(0.7 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1, frontBL.scale * 2.4);
+    ctx.stroke();
+
+    // Main front monolithic face
+    const frontW = frontBR.x - frontBL.x;
+    const frontH = frontBL.y - frontTL.y;
+
+    ctx.beginPath();
+    ctx.moveTo(frontBL.x, frontBL.y);
+    ctx.lineTo(frontBR.x, frontBR.y);
+    ctx.lineTo(frontTR.x, frontTR.y);
+    ctx.lineTo(frontTL.x, frontTL.y);
+    ctx.closePath();
+    const faceGrad = ctx.createLinearGradient(0, frontTL.y, 0, frontBL.y);
+    faceGrad.addColorStop(0, "#3d1c1b");
+    faceGrad.addColorStop(0.55, "#231218");
+    faceGrad.addColorStop(1, "#180b12");
+    ctx.fillStyle = faceGrad;
+    ctx.fill();
+
+    // Crisp diagonal hazard stripes clipped to the front panel
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(
+      frontTL.x + frontW * 0.08,
+      frontTL.y + frontH * 0.22,
+      frontW * 0.84,
+      frontH * 0.56
+    );
+    ctx.clip();
+
+    ctx.fillStyle = "rgba(255, 140, 56, 0.14)";
+    ctx.fillRect(frontTL.x, frontTL.y, frontW, frontH);
+
+    const stripeCount = 6;
+    const stripeW = frontW / (stripeCount * 1.45);
+    ctx.fillStyle = `rgba(255, 150, 62, ${(0.72 * pulse).toFixed(3)})`;
+    for (let i = -2; i < stripeCount + 3; i++) {
+      const sx = frontTL.x + i * stripeW * 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, frontBL.y);
+      ctx.lineTo(sx + stripeW * 0.72, frontBL.y);
+      ctx.lineTo(sx + stripeW * 0.72 + frontH * 0.38, frontTL.y);
+      ctx.lineTo(sx + frontH * 0.38, frontTL.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Glowing amber neon frame around front face
+    ctx.beginPath();
+    ctx.rect(frontTL.x, frontTL.y, frontW, frontH);
+    ctx.shadowColor = "rgba(255, 130, 48, 0.9)";
+    ctx.shadowBlur = Math.max(8, frontBL.scale * 22);
+    ctx.strokeStyle = `rgba(255, 168, 86, ${(0.95 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.8, frontBL.scale * 5.0);
+    ctx.stroke();
+
+    // Inner bright amber/white core rim
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "rgba(255, 232, 198, 0.85)";
+    ctx.lineWidth = Math.max(0.8, frontBL.scale * 1.8);
+    ctx.stroke();
+
+    // Top bright warning bar
+    ctx.fillStyle = `rgba(255, 184, 96, ${(0.92 * pulse).toFixed(3)})`;
+    ctx.shadowColor = "rgba(255, 145, 50, 0.95)";
+    ctx.shadowBlur = Math.max(6, frontBL.scale * 14);
+    ctx.fillRect(frontTL.x + frontW * 0.14, frontTL.y + frontH * 0.08, frontW * 0.72, Math.max(2, frontH * 0.075));
+
+    ctx.restore();
+  }
+
+  function drawPlayerVehicle() {
+    // Lane center X: left lane = -0.5, right lane = +0.5
+    const laneX = -0.5 + state.lanePos;
+    const hoverBob = prefersReducedMotion ? 0 : Math.sin(state.elapsed * 3.8) * 0.016;
+    const center = project(laneX, D_PLAYER, 0.08 + hoverBob);
+    const ground = project(laneX, D_PLAYER, 0.0);
+
+    const w = Math.max(58, Math.min(130, trackHalfWidth * 0.44 * center.scale));
+    const h = w * 0.52;
+
+    ctx.save();
+
+    // 1) Grounded cyan underglow + dark contact shadow
+    const underGrad = ctx.createRadialGradient(ground.x, ground.y, 4, ground.x, ground.y, w * 0.95);
+    underGrad.addColorStop(0, "rgba(0, 240, 255, 0.55)");
+    underGrad.addColorStop(0.45, "rgba(0, 200, 255, 0.2)");
+    underGrad.addColorStop(1, "rgba(0, 180, 255, 0)");
+    ctx.fillStyle = underGrad;
+    ctx.beginPath();
+    ctx.ellipse(ground.x, ground.y + 4, w * 0.92, h * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle lateral energy trail when switching lanes
+    if (state.switchFlash > 0.02) {
+      const trailLen = w * 1.45 * state.switchFlash * -state.switchDir;
+      const tGrad = ctx.createLinearGradient(center.x, center.y, center.x + trailLen, center.y);
+      tGrad.addColorStop(0, `rgba(0, 245, 255, ${(state.switchFlash * 0.45).toFixed(3)})`);
+      tGrad.addColorStop(1, "rgba(0, 245, 255, 0)");
+      ctx.fillStyle = tGrad;
+      ctx.beginPath();
+      ctx.moveTo(center.x, center.y - h * 0.12);
+      ctx.lineTo(center.x + trailLen, center.y - h * 0.02);
+      ctx.lineTo(center.x + trailLen, center.y + h * 0.24);
+      ctx.lineTo(center.x, center.y + h * 0.28);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Transform to vehicle local space with smooth banking tilt
+    ctx.translate(center.x, center.y);
+    ctx.rotate(state.tilt);
+
+    // 2) Twin rear thruster plumes
+    const flamePulse = prefersReducedMotion ? 1 : 0.88 + 0.24 * Math.sin(state.elapsed * 22);
+    const plumeLen = (h * 0.46 + state.speed * h * 0.14) * flamePulse;
+    const thrusterXs = [-w * 0.24, w * 0.24];
+
+    thrusterXs.forEach((tx) => {
+      const pGrad = ctx.createRadialGradient(tx, h * 0.28, 1, tx, h * 0.32, w * 0.22);
+      pGrad.addColorStop(0, "rgba(235, 255, 255, 0.98)");
+      pGrad.addColorStop(0.32, "rgba(0, 242, 255, 0.9)");
+      pGrad.addColorStop(1, "rgba(0, 180, 255, 0)");
+      ctx.fillStyle = pGrad;
+      ctx.beginPath();
+      ctx.ellipse(tx, h * 0.3 + plumeLen * 0.18, w * 0.13, plumeLen * 0.44, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 3) Lower chassis / dark teal skirt for 3D solidity
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.56, h * 0.18);
+    ctx.lineTo(-w * 0.36, -h * 0.12);
+    ctx.lineTo(0, -h * 0.56);
+    ctx.lineTo(w * 0.36, -h * 0.12);
+    ctx.lineTo(w * 0.56, h * 0.18);
+    ctx.lineTo(w * 0.4, h * 0.34);
+    ctx.lineTo(-w * 0.4, h * 0.34);
+    ctx.closePath();
+    ctx.fillStyle = "#064c62";
+    ctx.fill();
+
+    // 4) Main bright cyan aerodynamic hull
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.58, h * 0.1);
+    ctx.lineTo(-w * 0.34, -h * 0.2);
+    ctx.lineTo(0, -h * 0.68);
+    ctx.lineTo(w * 0.34, -h * 0.2);
+    ctx.lineTo(w * 0.58, h * 0.1);
+    ctx.lineTo(w * 0.42, h * 0.24);
+    ctx.lineTo(w * 0.18, h * 0.18);
+    ctx.lineTo(-w * 0.18, h * 0.18);
+    ctx.lineTo(-w * 0.42, h * 0.24);
+    ctx.closePath();
+
+    const hullGrad = ctx.createLinearGradient(0, -h * 0.68, 0, h * 0.28);
+    hullGrad.addColorStop(0, "#d8ffff");
+    hullGrad.addColorStop(0.28, "#29f2ff");
+    hullGrad.addColorStop(0.72, "#00c8e8");
+    hullGrad.addColorStop(1, "#007aa6");
+    ctx.fillStyle = hullGrad;
+
+    ctx.shadowColor = "rgba(0, 238, 255, 0.9)";
+    ctx.shadowBlur = 18;
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "#e8ffff";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // 5) Wing edge accents
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.52, h * 0.08);
+    ctx.lineTo(-w * 0.24, -h * 0.06);
+    ctx.moveTo(w * 0.52, h * 0.08);
+    ctx.lineTo(w * 0.24, -h * 0.06);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // 6) Sleek cockpit canopy
+    ctx.beginPath();
+    ctx.moveTo(0, -h * 0.48);
+    ctx.lineTo(w * 0.16, -h * 0.08);
+    ctx.lineTo(w * 0.11, h * 0.08);
+    ctx.lineTo(-w * 0.11, h * 0.08);
+    ctx.lineTo(-w * 0.16, -h * 0.08);
+    ctx.closePath();
+    const canopyGrad = ctx.createLinearGradient(0, -h * 0.48, 0, h * 0.1);
+    canopyGrad.addColorStop(0, "#05334a");
+    canopyGrad.addColorStop(0.5, "#031628");
+    canopyGrad.addColorStop(1, "#084863");
+    ctx.fillStyle = canopyGrad;
+    ctx.fill();
+    ctx.strokeStyle = "#9cfbff";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Specular nose ridge
+    ctx.beginPath();
+    ctx.moveTo(0, -h * 0.65);
+    ctx.lineTo(0, -h * 0.49);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    // 7) Bright thruster core nozzles
+    thrusterXs.forEach((tx) => {
+      ctx.beginPath();
+      ctx.ellipse(tx, h * 0.24, w * 0.085, h * 0.075, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "#062536";
+      ctx.fill();
+      ctx.strokeStyle = "#8bfaff";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(tx, h * 0.24, w * 0.05, h * 0.045, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "#eaffff";
+      ctx.fill();
+    });
+
+    ctx.restore();
+  }
+
+  function drawHorizonFade() {
+    // Soft atmospheric cap right behind the horizon vanishing point for polish
+    const grad = ctx.createLinearGradient(0, horizonY - 22, 0, horizonY + 18);
+    grad.addColorStop(0, "rgba(0, 230, 255, 0)");
+    grad.addColorStop(0.5, "rgba(0, 235, 255, 0.22)");
+    grad.addColorStop(1, "rgba(0, 230, 255, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(vw * 0.5 - trackHalfWidth * 0.35, horizonY - 22, trackHalfWidth * 0.7, 40);
+  }
+
+  function render() {
+    drawBackground();
+    drawTunnelArches();
+    drawRoadSurface();
+    drawHorizonFade();
+
+    // Depth-sort obstacle and player properly
+    if (state.obstacleActive && state.obstacleD >= D_PLAYER) {
+      drawObstacle();
+      drawPlayerVehicle();
+    } else {
+      drawPlayerVehicle();
+      drawObstacle();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main Loop
+  // ---------------------------------------------------------------------------
+  let lastTime = performance.now();
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  syncUI();
+  render();
+  requestAnimationFrame(frame);
+})();
