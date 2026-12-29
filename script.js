@@ -73,7 +73,7 @@
 
       // Gentle master limiter/softener feel using low-volume buses
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.28;
+      this.musicGain.gain.value = 0.32;
       this.musicGain.connect(this.masterGain);
 
       this.sfxGain = this.ctx.createGain();
@@ -159,8 +159,8 @@
     }
 
     _startMusicSequencer() {
-      // 96 BPM eighth-notes -> ~313ms per step
-      const stepMs = 313;
+      // 120 BPM eighth-notes keep the challenge moving.
+      const stepMs = 250;
       this._playMusicStep();
       this.musicTimer = window.setInterval(() => {
         if (!this.ctx || this.ctx.state !== "running") return;
@@ -174,23 +174,19 @@
       const beatInBar = this.stepIndex % 8;
       const chord = this.chords[chordIdx];
 
-      // Warm sustained pad at start of each bar
+      // Bright chord pad and bass anchor each bar.
       if (beatInBar === 0) {
-        this._playPad(chord.pad, now, 3.05);
-        this._playBass(chord.bass, now, 2.75);
+        this._playPad(chord.pad, now, 1.9);
+        this._playBass(chord.bass, now, 1.85);
       }
 
-      // Gentle soft heartbeat pulse on beats 0 and 4
+      // A steady electronic kick anchors beats 0 and 4.
       if (beatInBar === 0 || beatInBar === 4) {
         this._playSoftPulse(now);
       }
 
-      // Delicate shimmering arpeggio pluck
-      if (beatInBar % 2 === 0 || beatInBar === 7) {
-        const arpIdx = (beatInBar === 7 ? 2 : beatInBar / 2) % chord.arp.length;
-        const freq = chord.arp[arpIdx];
-        this._playPluck(freq, now, beatInBar === 7 ? 0.05 : 0.075);
-      }
+      const freq = chord.arp[beatInBar % chord.arp.length];
+      this._playPluck(freq, now, beatInBar % 2 === 0 ? 0.09 : 0.065);
 
       this.stepIndex++;
     }
@@ -263,7 +259,7 @@
 
       const env = this.ctx.createGain();
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(0.16, startTime + 0.012);
+      env.gain.linearRampToValueAtTime(0.2, startTime + 0.012);
       env.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.2);
 
       osc.connect(env);
@@ -479,6 +475,11 @@
     obstacles: createObstacles(1),
     obstacleIndex: 0,
     completedMoves: 0,
+    score: 0,
+    scoreAtStepStart: 0,
+    totalObstaclesCleared: 0,
+    obstaclesClearedAtStepStart: 0,
+    level2Unlocked: false,
     warningBeepPlayed: false,
     passPulse: 0, // glowing ripple when clearing obstacle
     passLane: 1,
@@ -488,9 +489,9 @@
   };
 
   // Subtle ambient tunnel light motes (strictly subtle & uncluttered)
-  const motes = Array.from({ length: 18 }, (_, i) => ({
+  const motes = Array.from({ length: 24 }, (_, i) => ({
     side: i % 2 === 0 ? -1 : 1,
-    d: (i / 18) * D_FAR,
+    d: (i / 24) * D_FAR,
     height: 0.18 + ((i * 37) % 100) / 140,
     radius: 0.7 + ((i * 19) % 100) / 90
   }));
@@ -562,19 +563,22 @@
     const isReady = state.phase === "ready";
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
+    const isFinalResult = state.tutorialPhase === 2 && isCleared;
     const obstacle = currentObstacle();
     const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
-    phaseProgress.textContent = state.tutorialPhase === 2
-      ? `PHASE 2 · ${state.completedMoves}/2`
-      : "PHASE 1 / 2";
-    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "NEXT PHASE" : "REPLAY";
+    phaseProgress.textContent = isFinalResult
+      ? "LEVEL 2 UNLOCKED"
+      : state.tutorialPhase === 2
+        ? `STEP 2 · ${state.completedMoves}/2`
+        : "STEP 1 / 2";
+    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "NEXT STEP" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isCleared ? "Phase 2 complete" : "Switch twice to clear both lanes")
-      : (isCleared ? "Phase 1 complete" : "Switch lanes to avoid obstacles");
+      ? (isFinalResult ? `FINAL SCORE ${state.score}` : "Step 2: Reverse the pattern")
+      : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
     keyGroupRight.classList.remove("hint-pulse");
@@ -582,12 +586,12 @@
     keyGroupLeft.classList.remove("hint-pulse");
     leftBtn.classList.remove("hint-pulse");
 
-    if (state.tutorialPhase === 2 && isCleared) {
+    if (isFinalResult) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = "Two moves complete &mdash; tap <strong>REPLAY</strong> or press <strong>R</strong> to restart";
+      subStatus.innerHTML = "LEVEL 2 UNLOCKED &mdash; tap <strong>REPLAY CHALLENGE</strong> or press <strong>R</strong> to restart this step";
     } else if (state.tutorialPhase === 1 && isCleared) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = "Phase 1 complete &mdash; tap <strong>NEXT PHASE</strong> or press <strong>R</strong> to replay";
+      subStatus.innerHTML = "First pair clear &mdash; tap <strong>NEXT STEP</strong> to continue";
     } else if (state.tutorialPhase === 2 && isPaused) {
       const safeLane = 1 - obstacle.lane;
       subStatus.classList.add("state-warn");
@@ -646,6 +650,19 @@
   }
 
   function resetPhase(tutorialPhase, runtimePhase) {
+    if (tutorialPhase === 1) {
+      state.score = 0;
+      state.scoreAtStepStart = 0;
+      state.totalObstaclesCleared = 0;
+      state.obstaclesClearedAtStepStart = 0;
+    } else if (runtimePhase === "ready") {
+      state.scoreAtStepStart = state.score;
+      state.obstaclesClearedAtStepStart = state.totalObstaclesCleared;
+    } else {
+      state.score = state.scoreAtStepStart;
+      state.totalObstaclesCleared = state.obstaclesClearedAtStepStart;
+    }
+
     state.tutorialPhase = tutorialPhase;
     state.phase = runtimePhase;
     state.targetLane = tutorialPhase === 2 ? 1 : 0;
@@ -675,6 +692,8 @@
     audio.init();
     if (state.tutorialPhase === 1 && state.phase === "cleared") {
       resetPhase(2, "ready");
+    } else if (state.tutorialPhase === 2 && state.phase === "cleared") {
+      resetPhase(1, "ready");
     } else {
       restartTutorial();
     }
@@ -811,7 +830,10 @@
     if (state.phase === "ready") {
       targetSpeed = 0.14; // whisper-slow living atmosphere behind ready state
     } else if (state.phase === "running") {
-      targetSpeed = BASE_CRUISE_SPEED;
+      targetSpeed = Math.min(
+        FREE_CRUISE_SPEED,
+        BASE_CRUISE_SPEED + state.totalObstaclesCleared * 0.08
+      );
 
       if (obstacle && obstacle.active && state.targetLane === obstacle.lane) {
         // Ease to a stop before the obstacle, giving the player time to switch.
@@ -883,6 +905,8 @@
           nextObstacle.active = false;
           state.obstacleIndex++;
           state.completedMoves++;
+          state.totalObstaclesCleared++;
+          state.score += 100 + Math.round(Math.min(state.speed / FREE_CRUISE_SPEED, 1) * 50);
           state.warningBeepPlayed = false;
           state.passPulse = 1.0;
           state.passLane = state.targetLane;
@@ -890,6 +914,9 @@
 
           if (!currentObstacle()) {
             state.phase = "cleared";
+            if (state.tutorialPhase === 2) {
+              state.level2Unlocked = true;
+            }
           }
           syncUI();
         } else if (passed && !laneCleared) {
@@ -985,10 +1012,13 @@
       const fade = (1 - m.d / D_FAR) * 0.45;
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(0.8, p.scale * m.radius * 2.2), 0, Math.PI * 2);
-      const moteColor = i % 2 === 0 ? "85, 155, 255" : "255, 90, 220";
+      const moteColor = i % 2 === 0 ? "0, 234, 255" : "166, 92, 255";
       ctx.fillStyle = `rgba(${moteColor}, ${fade.toFixed(3)})`;
+      ctx.shadowColor = `rgba(${moteColor}, 0.8)`;
+      ctx.shadowBlur = Math.max(1.5, p.scale * 4);
       ctx.fill();
     }
+    ctx.shadowBlur = 0;
     ctx.restore();
   }
 
