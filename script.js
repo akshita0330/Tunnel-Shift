@@ -149,12 +149,12 @@
     updateEngine(speedRatio, shiftIntensity) {
       if (!this.started || !this.ctx || !this.engineOsc1) return;
       const now = this.ctx.currentTime;
-      const baseFreq = 54 + speedRatio * 20 + Math.abs(shiftIntensity) * 14;
+      const baseFreq = 52 + speedRatio * 32 + Math.abs(shiftIntensity) * 16;
       this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.09);
       this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.01, now, 0.09);
-      const cutoff = 165 + speedRatio * 145 + Math.abs(shiftIntensity) * 110;
+      const cutoff = 170 + speedRatio * 210 + Math.abs(shiftIntensity) * 110;
       this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.1);
-      const vol = 0.055 + speedRatio * 0.065;
+      const vol = 0.06 + speedRatio * 0.075;
       this.engineGain.gain.setTargetAtTime(vol, now, 0.18);
     }
 
@@ -371,6 +371,47 @@
       });
     }
 
+    playCrashSound() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+
+      if (this.noiseBuffer) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(720, now);
+        filter.frequency.exponentialRampToValueAtTime(150, now + 0.22);
+
+        const noiseEnv = this.ctx.createGain();
+        noiseEnv.gain.setValueAtTime(0.0001, now);
+        noiseEnv.gain.linearRampToValueAtTime(0.18, now + 0.012);
+        noiseEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+        noise.connect(filter);
+        filter.connect(noiseEnv);
+        noiseEnv.connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.25);
+      }
+
+      const impact = this.ctx.createOscillator();
+      impact.type = "triangle";
+      impact.frequency.setValueAtTime(118, now);
+      impact.frequency.exponentialRampToValueAtTime(42, now + 0.2);
+
+      const impactEnv = this.ctx.createGain();
+      impactEnv.gain.setValueAtTime(0.0001, now);
+      impactEnv.gain.linearRampToValueAtTime(0.16, now + 0.01);
+      impactEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+      impact.connect(impactEnv);
+      impactEnv.connect(this.sfxGain);
+      impact.start(now);
+      impact.stop(now + 0.24);
+    }
+
     playWarningBeep() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
@@ -413,11 +454,11 @@
   const OBSTACLE_GAP_D = 7.8;
   const OBSTACLE_WARNING_D = 4.8;
   const OBSTACLE_SAFE_STOP_D = D_PLAYER + 1.18;
-  const BASE_CRUISE_SPEED = 0.78; // Slow, calm, forgiving tutorial pace
-  const FREE_CRUISE_SPEED = 1.12; // Still gentle after clearing obstacle
+  const BASE_CRUISE_SPEED = 0.95; // Moderate, readable approach speed
+  const FREE_CRUISE_SPEED = 1.32; // Controlled acceleration after clearing obstacles
 
   function createObstacles(tutorialPhase) {
-    const lanes = tutorialPhase === 2 ? [1, 0] : [0];
+    const lanes = tutorialPhase === 2 ? [1, 0] : [0, 1];
     return lanes.map((lane, index) => ({
       lane,
       d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
@@ -783,6 +824,7 @@
           state.speed = 0;
           state.phase = "paused_at_obstacle";
           audio.playGentlePause();
+          audio.playCrashSound();
           syncUI();
         }
       }
@@ -856,6 +898,7 @@
           targetSpeed = 0;
           state.phase = "paused_at_obstacle";
           audio.playGentlePause();
+          audio.playCrashSound();
           syncUI();
         }
       }
@@ -886,18 +929,18 @@
     // Calm radial cyan horizon glow at the vanishing point
     const glowRadius = Math.max(vw, vh) * 0.42;
     const hGlow = ctx.createRadialGradient(vw * 0.5, horizonY, 2, vw * 0.5, horizonY, glowRadius);
-    hGlow.addColorStop(0, "rgba(0, 234, 255, 0.34)");
-    hGlow.addColorStop(0.24, "rgba(0, 175, 225, 0.14)");
-    hGlow.addColorStop(0.58, "rgba(8, 34, 68, 0.05)");
+    hGlow.addColorStop(0, "rgba(55, 145, 255, 0.36)");
+    hGlow.addColorStop(0.24, "rgba(20, 92, 220, 0.15)");
+    hGlow.addColorStop(0.58, "rgba(8, 28, 78, 0.06)");
     hGlow.addColorStop(1, "rgba(2, 7, 19, 0)");
     ctx.fillStyle = hGlow;
     ctx.fillRect(0, 0, vw, vh);
 
-    const violetGlow = ctx.createRadialGradient(vw * 0.78, horizonY * 1.15, 1, vw * 0.78, horizonY * 1.15, glowRadius * 0.72);
-    violetGlow.addColorStop(0, "rgba(135, 85, 255, 0.18)");
-    violetGlow.addColorStop(0.55, "rgba(103, 63, 210, 0.06)");
-    violetGlow.addColorStop(1, "rgba(40, 20, 90, 0)");
-    ctx.fillStyle = violetGlow;
+    const magentaGlow = ctx.createRadialGradient(vw * 0.78, horizonY * 1.15, 1, vw * 0.78, horizonY * 1.15, glowRadius * 0.72);
+    magentaGlow.addColorStop(0, "rgba(255, 58, 205, 0.2)");
+    magentaGlow.addColorStop(0.55, "rgba(175, 42, 180, 0.07)");
+    magentaGlow.addColorStop(1, "rgba(52, 12, 80, 0)");
+    ctx.fillStyle = magentaGlow;
     ctx.fillRect(0, 0, vw, vh);
   }
 
@@ -924,13 +967,13 @@
       ctx.quadraticCurveTo(crown.x, crown.y, tr.x, tr.y);
       ctx.lineTo(br.x, br.y);
 
-      const archColor = i % 2 === 0 ? "0, 210, 255" : "137, 96, 255";
+      const archColor = i % 2 === 0 ? "45, 130, 255" : "255, 58, 205";
       ctx.strokeStyle = `rgba(${archColor}, ${(fade * 0.32).toFixed(3)})`;
       ctx.lineWidth = Math.max(1, bl.scale * 4.5);
       ctx.stroke();
 
       // Subtle inner bright filament
-      ctx.strokeStyle = `rgba(185, 207, 255, ${(fade * 0.22).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(205, 219, 255, ${(fade * 0.22).toFixed(3)})`;
       ctx.lineWidth = Math.max(0.6, bl.scale * 1.4);
       ctx.stroke();
     }
@@ -942,7 +985,8 @@
       const fade = (1 - m.d / D_FAR) * 0.45;
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(0.8, p.scale * m.radius * 2.2), 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(120, 244, 255, ${fade.toFixed(3)})`;
+      const moteColor = i % 2 === 0 ? "85, 155, 255" : "255, 90, 220";
+      ctx.fillStyle = `rgba(${moteColor}, ${fade.toFixed(3)})`;
       ctx.fill();
     }
     ctx.restore();
@@ -956,8 +1000,8 @@
 
     // Base dark reflective tunnel deck
     const roadGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
-    roadGrad.addColorStop(0, "rgba(0, 95, 135, 0.36)");
-    roadGrad.addColorStop(0.28, "rgba(5, 22, 42, 0.94)");
+    roadGrad.addColorStop(0, "rgba(18, 76, 155, 0.38)");
+    roadGrad.addColorStop(0.28, "rgba(5, 19, 48, 0.94)");
     roadGrad.addColorStop(1, "rgba(3, 12, 26, 0.98)");
 
     ctx.beginPath();
@@ -981,9 +1025,9 @@
       const clearCenterNear = project(0, 0, 0);
 
       const clearGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
-      clearGrad.addColorStop(0, "rgba(0, 234, 255, 0.14)");
-      clearGrad.addColorStop(0.6, "rgba(0, 210, 255, 0.05)");
-      clearGrad.addColorStop(1, "rgba(0, 210, 255, 0.02)");
+      clearGrad.addColorStop(0, "rgba(52, 128, 255, 0.16)");
+      clearGrad.addColorStop(0.6, "rgba(52, 128, 255, 0.06)");
+      clearGrad.addColorStop(1, "rgba(52, 128, 255, 0.02)");
       ctx.beginPath();
       ctx.moveTo(clearFar.x, clearFar.y);
       ctx.lineTo(clearCenterFar.x, clearCenterFar.y);
@@ -1006,8 +1050,8 @@
       ctx.lineTo(blockedNear.x, blockedNear.y);
       ctx.closePath();
       const warningGrad = ctx.createLinearGradient(0, blockedFar.y, 0, baseY);
-      warningGrad.addColorStop(0, `rgba(255, 140, 56, ${warnAlpha.toFixed(3)})`);
-      warningGrad.addColorStop(1, "rgba(255, 140, 56, 0.0)");
+      warningGrad.addColorStop(0, `rgba(255, 58, 205, ${warnAlpha.toFixed(3)})`);
+      warningGrad.addColorStop(1, "rgba(255, 58, 205, 0.0)");
       ctx.fillStyle = warningGrad;
       ctx.fill();
     }
@@ -1025,7 +1069,7 @@
       ctx.lineTo(nearCenter.x, nearCenter.y);
       ctx.lineTo(nc.x, nc.y);
       ctx.closePath();
-      ctx.fillStyle = `rgba(90, 255, 224, ${(state.passPulse * 0.16).toFixed(3)})`;
+      ctx.fillStyle = `rgba(95, 160, 255, ${(state.passPulse * 0.18).toFixed(3)})`;
       ctx.fill();
     }
 
@@ -1040,7 +1084,8 @@
       ctx.beginPath();
       ctx.moveTo(pL.x, pL.y);
       ctx.lineTo(pR.x, pR.y);
-      ctx.strokeStyle = `rgba(0, 224, 255, ${alpha.toFixed(3)})`;
+      const gridColor = i % 2 === 0 ? "48, 130, 255" : "255, 58, 205";
+      ctx.strokeStyle = `rgba(${gridColor}, ${alpha.toFixed(3)})`;
       ctx.lineWidth = Math.max(0.75, pL.scale * 1.4);
       ctx.stroke();
     }
@@ -1050,8 +1095,8 @@
     }
 
     // Crisp glowing outer borders + bold center lane divider
-    drawGlowingRail(-1.0, 5.2, "rgba(137, 96, 255, 0.95)", "#eee7ff");
-    drawGlowingRail(1.0, 5.2, "rgba(0, 234, 255, 0.95)", "#e0feff");
+    drawGlowingRail(-1.0, 5.2, "rgba(255, 58, 205, 0.95)", "#ffe5fb");
+    drawGlowingRail(1.0, 5.2, "rgba(48, 130, 255, 0.95)", "#e3efff");
     drawCenterDivider();
   }
 
@@ -1081,13 +1126,13 @@
         ctx.lineTo(nearLeft.x, nearLeft.y);
         ctx.closePath();
         const panelGrad = ctx.createLinearGradient(farLeft.x, farLeft.y, nearRight.x, nearRight.y);
-        panelGrad.addColorStop(0, `rgba(26, 79, 126, ${(fade * 0.18).toFixed(3)})`);
-        panelGrad.addColorStop(0.48, `rgba(114, 87, 190, ${(fade * 0.12).toFixed(3)})`);
-        panelGrad.addColorStop(0.52, `rgba(184, 247, 255, ${(fade * 0.1).toFixed(3)})`);
-        panelGrad.addColorStop(1, `rgba(16, 57, 105, ${(fade * 0.16).toFixed(3)})`);
+        panelGrad.addColorStop(0, `rgba(30, 85, 180, ${(fade * 0.2).toFixed(3)})`);
+        panelGrad.addColorStop(0.48, `rgba(210, 48, 170, ${(fade * 0.13).toFixed(3)})`);
+        panelGrad.addColorStop(0.52, `rgba(218, 232, 255, ${(fade * 0.11).toFixed(3)})`);
+        panelGrad.addColorStop(1, `rgba(18, 55, 130, ${(fade * 0.17).toFixed(3)})`);
         ctx.fillStyle = panelGrad;
         ctx.fill();
-        ctx.strokeStyle = `rgba(135, 206, 255, ${(fade * 0.17).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(128, 175, 255, ${(fade * 0.2).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.5, panelNear < 2 ? 1 : 0.7);
         ctx.stroke();
 
@@ -1096,7 +1141,7 @@
         ctx.beginPath();
         ctx.moveTo(reflectionStart.x, reflectionStart.y);
         ctx.lineTo(reflectionEnd.x, reflectionEnd.y);
-        ctx.strokeStyle = `rgba(195, 238, 255, ${(fade * 0.2).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(220, 226, 255, ${(fade * 0.22).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.7, reflectionStart.scale * 1.7);
         ctx.stroke();
       });
@@ -1113,7 +1158,7 @@
     speedStreaks.forEach((streak, i) => {
       const near = project(streak.laneX, streak.d, 0.025);
       const far = project(streak.laneX, Math.min(D_FAR, streak.d + streakLength), 0.025);
-      const color = i % 3 === 0 ? "137, 96, 255" : "0, 234, 255";
+      const color = i % 3 === 0 ? "255, 58, 205" : "48, 130, 255";
 
       ctx.beginPath();
       ctx.moveTo(near.x, near.y);
@@ -1162,7 +1207,7 @@
     ctx.beginPath();
     ctx.moveTo(pFar.x, pFar.y);
     ctx.lineTo(pNear.x, pNear.y);
-    ctx.strokeStyle = "rgba(0, 234, 255, 0.22)";
+    ctx.strokeStyle = "rgba(255, 58, 205, 0.2)";
     ctx.lineWidth = 10;
     ctx.stroke();
 
@@ -1182,7 +1227,7 @@
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
-      ctx.strokeStyle = `rgba(0, 234, 255, ${(fade * 0.85).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(48, 130, 255, ${(fade * 0.85).toFixed(3)})`;
       ctx.lineWidth = Math.max(1.5, p1.scale * 7.5);
       ctx.lineCap = "round";
       ctx.stroke();
@@ -1218,7 +1263,7 @@
       ctx.moveTo(left.x, left.y);
       ctx.lineTo(tip.x, tip.y);
       ctx.lineTo(right.x, right.y);
-      ctx.strokeStyle = `rgba(80, 245, 255, ${(pulse * (1 - d / 10)).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(70, 145, 255, ${(pulse * (1 - d / 10)).toFixed(3)})`;
       ctx.lineWidth = Math.max(1.5, c.scale * 5.0);
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -1248,8 +1293,8 @@
     const backTR = project(xR, d + thickness, height);
 
     const alpha = d < 0.2 ? Math.max(0, (d + 0.15) / 0.35) : 1;
-    const accent = obstacle.lane === 0 ? "137, 96, 255" : "0, 234, 255";
-    const alternateAccent = obstacle.lane === 0 ? "0, 234, 255" : "137, 96, 255";
+    const accent = obstacle.lane === 0 ? "255, 58, 205" : "48, 130, 255";
+    const alternateAccent = obstacle.lane === 0 ? "48, 130, 255" : "255, 58, 205";
     const pulse = state.phase === "paused_at_obstacle" && obstacle === currentObstacle()
       ? 0.7 + 0.3 * Math.sin(state.elapsed * 5.5)
       : 0.65 + 0.2 * Math.sin(state.elapsed * 2.8);
@@ -1357,7 +1402,7 @@
     }
     ctx.restore();
 
-    // Glowing cyan-violet neon frame around the reflective front face
+    // Glowing blue-magenta neon frame around the reflective front face
     ctx.beginPath();
     ctx.rect(frontTL.x, frontTL.y, frontW, frontH);
     ctx.shadowColor = `rgba(${accent}, 0.9)`;
@@ -1366,7 +1411,7 @@
     ctx.lineWidth = Math.max(1.8, frontBL.scale * 5.0);
     ctx.stroke();
 
-    // Inner bright cyan/violet core rim
+    // Inner bright blue-magenta core rim
     ctx.shadowBlur = 0;
     ctx.strokeStyle = `rgba(${alternateAccent}, 0.85)`;
     ctx.lineWidth = Math.max(0.8, frontBL.scale * 1.8);
