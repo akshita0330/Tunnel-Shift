@@ -45,6 +45,7 @@
       this.started = false;
       this.musicTimer = null;
       this.stepIndex = 0;
+      this.energy = 0;
 
       // Gentle ambient chord progression: Am9 -> Fmaj7 -> Cmaj7 -> G6
       this.chords = [
@@ -156,6 +157,13 @@
       this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.1);
       const vol = 0.06 + speedRatio * 0.075;
       this.engineGain.gain.setTargetAtTime(vol, now, 0.18);
+    }
+
+    updateMusicIntensity(speedRatio) {
+      this.energy = Math.max(0, Math.min(1, speedRatio));
+      if (this.musicGain && this.ctx) {
+        this.musicGain.gain.setTargetAtTime(0.32 + this.energy * 0.16, this.ctx.currentTime, 0.25);
+      }
     }
 
     _startMusicSequencer() {
@@ -480,10 +488,12 @@
   const FREE_CRUISE_SPEED = 1.36; // Controlled acceleration after clearing obstacles
 
   function createObstacles(tutorialPhase) {
-    const lanes = tutorialPhase === 2 ? [1, 0] : [0, 1];
+    const lanes = tutorialPhase === 2 ? [1, 0, 1] : [0, 1];
     return lanes.map((lane, index) => ({
       lane,
-      type: index % 2 === 0 ? "stationary" : "moving",
+      type: tutorialPhase === 2
+        ? (index === 0 ? "stationary" : index === 1 ? "moving" : "gate")
+        : (index % 2 === 0 ? "stationary" : "moving"),
       d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
       barrierWhooshPlayed: false,
       active: true
@@ -510,6 +520,7 @@
     totalObstaclesCleared: 0,
     obstaclesClearedAtStepStart: 0,
     level2Unlocked: false,
+    level3Unlocked: localStorage.getItem("tunnelShiftLevel3Unlocked") === "true",
     warningBeepPlayed: false,
     passPulse: 0, // glowing ripple when clearing obstacle
     passLane: 1,
@@ -583,6 +594,15 @@
     return lane === 0 ? "<strong>&larr;</strong> or <strong>A</strong>" : "<strong>&rarr;</strong> or <strong>D</strong>";
   }
 
+  function obstacleName(obstacle) {
+    if (!obstacle) return "Obstacle";
+    return obstacle.type === "moving"
+      ? "Moving barrier"
+      : obstacle.type === "gate"
+        ? "Energy gate"
+        : "Neon block";
+  }
+
   function showLaneHint(lane) {
     const group = lane === 0 ? keyGroupLeft : keyGroupRight;
     const button = lane === 0 ? leftBtn : rightBtn;
@@ -595,20 +615,21 @@
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
     const isFinalResult = state.tutorialPhase === 2 && isCleared;
+    const mixedMoveCount = 3;
     const obstacle = currentObstacle();
     const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
     phaseProgress.textContent = isFinalResult
-      ? "LEVEL 2 UNLOCKED"
+      ? "LEVEL 3 UNLOCKED"
       : state.tutorialPhase === 2
-        ? `STEP 2 · ${state.completedMoves}/2`
+        ? `STEP 2 · ${state.completedMoves}/${mixedMoveCount}`
         : "STEP 1 / 2";
-    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "NEXT STEP" : "REPLAY CHALLENGE";
+    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `FINAL SCORE ${state.score}` : "Step 2: Reverse the pattern")
+      ? (isFinalResult ? `RESULTS — ${state.score} PTS` : "Step 2: Combine blocks, barriers & gates")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -619,25 +640,25 @@
 
     if (isFinalResult) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = "LEVEL 2 UNLOCKED &mdash; tap <strong>REPLAY CHALLENGE</strong> or press <strong>R</strong> to restart this step";
+      subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 3 UNLOCKED</strong> &mdash; score ${state.score}`;
     } else if (state.tutorialPhase === 1 && isCleared) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = "First pair clear &mdash; tap <strong>NEXT STEP</strong> to continue";
+      subStatus.innerHTML = "First pair clear &mdash; tap <strong>MIXED CHALLENGE</strong>";
     } else if (state.tutorialPhase === 2 && isPaused) {
       const safeLane = 1 - obstacle.lane;
       subStatus.classList.add("state-warn");
-      subStatus.innerHTML = `Obstacle ahead &mdash; move ${state.completedMoves + 1} of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `${obstacleName(obstacle)} ahead &mdash; move ${state.completedMoves + 1} of ${mixedMoveCount}: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
       showLaneHint(safeLane);
     } else if (state.tutorialPhase === 2 && isReady) {
       const safeLane = obstacle ? 1 - obstacle.lane : 1;
-      subStatus.innerHTML = `Move 1 of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `Move 1 of ${mixedMoveCount}: ${obstacleName(obstacle)} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
       showLaneHint(safeLane);
     } else if (state.tutorialPhase === 2 && obstacle && needsSwitch) {
       const safeLane = 1 - obstacle.lane;
-      subStatus.innerHTML = `Move ${state.completedMoves + 1} of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `Move ${state.completedMoves + 1} of ${mixedMoveCount}: ${obstacleName(obstacle)} &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
       showLaneHint(safeLane);
     } else if (state.tutorialPhase === 2 && obstacle) {
-      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of 2 &bull; <strong>R</strong> restarts`;
+      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of 3 &bull; <strong>R</strong> restarts`;
     } else if (isReady) {
       subStatus.innerHTML = "Press <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
       showLaneHint(1);
@@ -724,7 +745,7 @@
     if (state.tutorialPhase === 1 && state.phase === "cleared") {
       resetPhase(2, "ready");
     } else if (state.tutorialPhase === 2 && state.phase === "cleared") {
-      resetPhase(1, "ready");
+      resetPhase(2, "ready");
     } else {
       restartTutorial();
     }
@@ -868,7 +889,9 @@
     } else if (state.phase === "running") {
       targetSpeed = Math.min(
         FREE_CRUISE_SPEED,
-        BASE_CRUISE_SPEED + state.totalObstaclesCleared * 0.08
+        BASE_CRUISE_SPEED
+          + state.totalObstaclesCleared * (state.tutorialPhase === 2 ? 0.12 : 0.08)
+          + Math.min(state.elapsed * 0.018, 0.18)
       );
 
       if (obstacle && obstacle.active && state.targetLane === obstacle.lane) {
@@ -959,6 +982,8 @@
             state.phase = "cleared";
             if (state.tutorialPhase === 2) {
               state.level2Unlocked = true;
+              state.level3Unlocked = true;
+              localStorage.setItem("tunnelShiftLevel3Unlocked", "true");
             }
           }
           syncUI();
@@ -981,7 +1006,9 @@
     }
 
     // Update live engine hum pitch & filter
-    audio.updateEngine(Math.min(1, state.speed / FREE_CRUISE_SPEED), state.laneVel * 0.25);
+    const engineRatio = Math.min(1, state.speed / FREE_CRUISE_SPEED);
+    audio.updateEngine(engineRatio, state.laneVel * 0.25);
+    audio.updateMusicIntensity(engineRatio);
   }
 
   // ---------------------------------------------------------------------------
@@ -1373,9 +1400,13 @@
     ctx.lineTo(topLeft.x, topLeft.y);
     ctx.quadraticCurveTo(crown.x, crown.y, topRight.x, topRight.y);
     ctx.lineTo(bottomRight.x, bottomRight.y);
-    ctx.strokeStyle = "rgba(0, 234, 255, 0.98)";
+    ctx.strokeStyle = obstacle.type === "gate"
+      ? "rgba(255, 57, 220, 0.98)"
+      : "rgba(0, 234, 255, 0.98)";
     ctx.lineWidth = Math.max(1.5, bottomLeft.scale * 4.2);
-    ctx.shadowColor = "rgba(0, 234, 255, 0.92)";
+    ctx.shadowColor = obstacle.type === "gate"
+      ? "rgba(255, 57, 220, 0.92)"
+      : "rgba(0, 234, 255, 0.92)";
     ctx.shadowBlur = Math.max(8, bottomLeft.scale * 18);
     ctx.stroke();
 
@@ -1393,6 +1424,24 @@
     ctx.shadowColor = "rgba(70, 166, 255, 0.85)";
     ctx.shadowBlur = Math.max(3, bottomLeft.scale * 9);
     ctx.stroke();
+
+    if (obstacle.type === "gate") {
+      const particleCount = 8;
+      for (let i = 0; i < particleCount; i++) {
+        const phase = (state.elapsed * 0.9 + i / particleCount) % 1;
+        const side = i % 2 === 0 ? 1 : -1;
+        const particleX = laneCenter + sway + side * (0.38 - phase * 0.76);
+        const particleY = phase;
+        const particle = project(particleX, d - 0.02, 0.18 + particleY * 1.28);
+        const radius = Math.max(1.2, particle.scale * (2.2 + phase * 1.8));
+        ctx.beginPath();
+        ctx.arc(particle.x, particle.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = i % 3 === 0 ? "rgba(255, 92, 230, 0.95)" : "rgba(74, 190, 255, 0.9)";
+        ctx.shadowColor = i % 3 === 0 ? "#ff45d9" : "#49bcff";
+        ctx.shadowBlur = radius * 3.5;
+        ctx.fill();
+      }
+    }
     ctx.restore();
   }
 
@@ -1402,7 +1451,11 @@
     const preview = project(laneCenter + obstacleSway(obstacle), previewD, 1.08);
     const size = Math.max(7, preview.scale * 30);
     const pulse = 0.65 + 0.35 * Math.sin(state.elapsed * 3.2 + obstacle.d);
-    const accent = obstacle.type === "moving" ? "0, 234, 255" : "160, 104, 255";
+    const accent = obstacle.type === "moving"
+      ? "0, 234, 255"
+      : obstacle.type === "gate"
+        ? "255, 70, 215"
+        : "160, 104, 255";
 
     ctx.save();
     ctx.globalAlpha = pulse;
@@ -1429,6 +1482,12 @@
       ctx.lineTo(preview.x + size * 0.18, preview.y - size * 0.18);
       ctx.moveTo(preview.x + size * 0.38, preview.y);
       ctx.lineTo(preview.x + size * 0.18, preview.y + size * 0.18);
+    } else if (obstacle.type === "gate") {
+      ctx.arc(preview.x, preview.y, size * 0.28, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.moveTo(preview.x - size * 0.28, preview.y);
+      ctx.lineTo(preview.x + size * 0.28, preview.y);
+      ctx.moveTo(preview.x, preview.y - size * 0.28);
+      ctx.lineTo(preview.x, preview.y + size * 0.28);
     } else {
       ctx.rect(preview.x - size * 0.24, preview.y - size * 0.25, size * 0.48, size * 0.5);
       ctx.moveTo(preview.x, preview.y - size * 0.25);
@@ -1596,10 +1655,12 @@
   }
 
   function drawGateAndBarrier(obstacle) {
-    if (obstacle.type === "moving") {
+    if (obstacle.type === "moving" || obstacle.type === "gate") {
       drawGate(obstacle);
     }
-    drawObstacle(obstacle);
+    if (obstacle.type !== "gate") {
+      drawObstacle(obstacle);
+    }
   }
 
   function drawPlayerVehicle() {
