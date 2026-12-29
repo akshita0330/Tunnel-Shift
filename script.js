@@ -531,6 +531,26 @@
       });
     }
 
+    playLaneLockWarning() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [196, 246.94, 196].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 1 ? "square" : "triangle";
+        const t = now + i * 0.11;
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.12, t + 0.08);
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.055, t + 0.012);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.18);
+      });
+    }
+
     playBoost() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
@@ -626,6 +646,15 @@
     ];
   }
 
+  function createLaneLocks(tutorialPhase) {
+    if (tutorialPhase !== 2) return [];
+    return [
+      { lane: 0, d: 13.2, active: true, warningPlayed: false },
+      { lane: 1, d: 30.5, active: true, warningPlayed: false },
+      { lane: 0, d: 47.0, active: true, warningPlayed: false }
+    ];
+  }
+
   const state = {
     phase: "ready", // 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
     tutorialPhase: 1,
@@ -643,6 +672,10 @@
     boostZones: [],
     boostTimer: 0,
     boostFlash: 0,
+    laneLocks: [],
+    laneLockLane: -1,
+    laneLockTimer: 0,
+    laneLockWarning: 0,
     obstacleIndex: 0,
     completedMoves: 0,
     score: 0,
@@ -783,6 +816,20 @@
     if (isFinalResult) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; final score ${state.score}`;
+    } else if (isLevelThree() && state.laneLockTimer > 0) {
+      const safeLane = 1 - state.laneLockLane;
+      instructionText.textContent = "Lane lock — stay on the safe route";
+      subStatus.classList.add("state-warn");
+      subStatus.innerHTML = `${laneName(state.laneLockLane)} lane locked &mdash; keep ${laneName(safeLane)} lane for ${state.laneLockTimer.toFixed(1)}s`;
+      showLaneHint(safeLane);
+    } else if (isLevelThree() && state.laneLockWarning > 0) {
+      const nextLock = state.laneLocks.find((lock) => lock.active && lock.warningPlayed);
+      if (nextLock) {
+        instructionText.textContent = "Lane-lock warning — prepare to switch";
+        subStatus.classList.add("state-warn");
+        subStatus.innerHTML = `${laneName(nextLock.lane)} lane will lock &mdash; move to ${laneName(1 - nextLock.lane)} now`;
+        showLaneHint(1 - nextLock.lane);
+      }
     } else if (isLevelThree() && state.boostTimer > 0) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `<strong>BOOST ACTIVE</strong> &mdash; ${state.boostTimer.toFixed(1)}s &mdash; hold your lane`;
@@ -880,6 +927,10 @@
     state.boostZones = createBoostZones(tutorialPhase);
     state.boostTimer = 0;
     state.boostFlash = 0;
+    state.laneLocks = createLaneLocks(tutorialPhase);
+    state.laneLockLane = -1;
+    state.laneLockTimer = 0;
+    state.laneLockWarning = 0;
     state.obstacleIndex = 0;
     state.completedMoves = 0;
     state.warningBeepPlayed = false;
@@ -924,6 +975,14 @@
     flashControl(dir);
 
     if (clamped !== state.targetLane) {
+      if (isLevelThree() && state.laneLockTimer > 0 && clamped === state.laneLockLane) {
+        state.switchFlash = 0.55;
+        state.switchDir = dir;
+        audio.playLaneLockWarning();
+        flashControl(dir);
+        syncUI();
+        return;
+      }
       state.targetLane = clamped;
       state.switchFlash = 1.0;
       state.switchDir = dir;
@@ -1040,6 +1099,9 @@
     state.switchFlash = Math.max(0, state.switchFlash - dt * 2.8);
     state.boostTimer = Math.max(0, state.boostTimer - dt);
     state.boostFlash = Math.max(0, state.boostFlash - dt * 2.2);
+    state.laneLockTimer = Math.max(0, state.laneLockTimer - dt);
+    state.laneLockWarning = Math.max(0, state.laneLockWarning - dt);
+    if (state.laneLockTimer === 0) state.laneLockLane = -1;
 
     // Speed & obstacle progression
     let targetSpeed = 0;
@@ -1128,6 +1190,22 @@
           }
         }
         if (zone.d < -0.5) zone.active = false;
+      });
+
+      state.laneLocks.forEach((lock) => {
+        if (!lock.active) return;
+        lock.d -= state.speed * dt;
+        if (lock.d <= 9.2 && lock.d > 6.2 && !lock.warningPlayed) {
+          lock.warningPlayed = true;
+          state.laneLockWarning = 2.4;
+          audio.playLaneLockWarning();
+          syncUI();
+        }
+        if (lock.d <= 5.8 && lock.d > 0.2) {
+          state.laneLockLane = lock.lane;
+          state.laneLockTimer = 3.8;
+        }
+        if (lock.d < -0.5) lock.active = false;
       });
     }
 
@@ -1588,6 +1666,54 @@
     drawTaperedBand(nearHalfWidth * 3.1, glowColor, 0.14);
     drawTaperedBand(nearHalfWidth * 1.5, glowColor, 0.44);
     drawTaperedBand(nearHalfWidth * 0.48, coreColor, 0.96);
+    ctx.restore();
+  }
+
+  function drawLaneLockBarrier(lock) {
+    if (!isLevelThree() || !lock.active || lock.d < 0.05 || lock.d > D_FAR) return;
+    const laneX = lock.lane === 0 ? -0.5 : 0.5;
+    const left = project(laneX - 0.42, lock.d, 0);
+    const right = project(laneX + 0.42, lock.d, 0);
+    const topLeft = project(laneX - 0.42, lock.d, 1.25);
+    const topRight = project(laneX + 0.42, lock.d, 1.25);
+    const crown = project(laneX, lock.d, 1.48);
+    const pulse = 0.72 + 0.28 * Math.sin(state.elapsed * 6.2);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(left.x, left.y);
+    ctx.lineTo(topLeft.x, topLeft.y);
+    ctx.quadraticCurveTo(crown.x, crown.y, topRight.x, topRight.y);
+    ctx.lineTo(right.x, right.y);
+    const gradient = ctx.createLinearGradient(left.x, left.y, right.x, right.y);
+    gradient.addColorStop(0, "#ff6bc3");
+    gradient.addColorStop(0.2, "#ffb44f");
+    gradient.addColorStop(0.38, "#ffe76b");
+    gradient.addColorStop(0.56, "#54e59c");
+    gradient.addColorStop(0.74, "#43c8ff");
+    gradient.addColorStop(1, "#9d7cff");
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = Math.max(2, left.scale * 6 * pulse);
+    ctx.shadowColor = "#73baff";
+    ctx.shadowBlur = Math.max(10, left.scale * 18);
+    ctx.stroke();
+
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 18; i++) {
+      const phase = (state.elapsed * 1.5 + i / 18) % 1;
+      const trail = project(
+        laneX + Math.sin(i * 2.1 + state.elapsed * 2.3) * 0.34,
+        lock.d - 0.18 - phase * 0.7,
+        0.18 + phase * 1.05
+      );
+      const radius = Math.max(0.8, trail.scale * (1.4 + (i % 3)));
+      ctx.beginPath();
+      ctx.arc(trail.x, trail.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = i % 3 === 0 ? "rgba(255, 255, 255, 0.9)" : i % 3 === 1 ? "rgba(255, 180, 79, 0.82)" : "rgba(67, 194, 255, 0.82)";
+      ctx.shadowColor = i % 3 === 1 ? "#ffb44f" : "#43c8ff";
+      ctx.shadowBlur = radius * 3;
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -2305,6 +2431,7 @@
 
     if (isLevelThree()) {
       state.boostZones.forEach(drawBoostZone);
+      state.laneLocks.forEach(drawLaneLockBarrier);
     }
 
     const activeObstacles = state.obstacles
