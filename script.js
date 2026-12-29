@@ -185,6 +185,10 @@
       const beatInBar = this.stepIndex % 8;
       const chord = this.chords[chordIdx];
 
+      if (this.energy > 0.68 && (beatInBar === 2 || beatInBar === 6)) {
+        this._playSoftPulse(now);
+      }
+
       // Bright chord pad and bass anchor each bar.
       if (beatInBar === 0) {
         this._playPad(chord.pad, now, 1.9);
@@ -619,24 +623,44 @@
   const FREE_CRUISE_SPEED = 1.36; // Controlled acceleration after clearing obstacles
 
   function createObstacles(tutorialPhase) {
-    const lanes = tutorialPhase === 2
-      ? [1, 0, 1, 0, 1, 0, 1, 0, 1, 0]
-      : [0, 1];
-    return lanes.map((lane, index) => ({
-      lane,
-      paired: tutorialPhase === 2,
-      pairIndex: tutorialPhase === 2 ? Math.floor(index / 2) + 1 : 0,
-      type: tutorialPhase === 2
-        ? (index % 3 === 2 ? "gate" : index % 2 === 1 ? "moving" : "stationary")
-        : (index % 2 === 0 ? "stationary" : "moving"),
-      d: (tutorialPhase === 2 ? 8.8 : OBSTACLE_START_D) + index * OBSTACLE_GAP_D,
-      barrierWhooshPlayed: false,
-      cuePlayed: false,
-      revealed: tutorialPhase !== 2,
-      cueD: 7.6,
-      revealD: 6.2,
-      active: true
-    }));
+    if (tutorialPhase !== 2) {
+      return [0, 1].map((lane, index) => ({
+        lane,
+        type: index % 2 === 0 ? "stationary" : "moving",
+        d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
+        barrierWhooshPlayed: false,
+        cuePlayed: false,
+        revealed: true,
+        cueD: 7.6,
+        revealD: 6.2,
+        recovery: false,
+        finalWarningPlayed: false,
+        active: true
+      }));
+    }
+
+    const lanes = [1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0];
+    let d = 8.8;
+    return lanes.map((lane, index) => {
+      const recovery = index === 2 || index === 5 || index === 9 || index === 12;
+      const item = {
+        lane,
+        paired: true,
+        pairIndex: Math.floor(index / 2) + 1,
+        type: index % 5 === 4 ? "gate" : index % 3 === 1 ? "moving" : "stationary",
+        d,
+        barrierWhooshPlayed: false,
+        cuePlayed: false,
+        revealed: false,
+        cueD: 9.2,
+        revealD: 7.0,
+        recovery,
+        finalWarningPlayed: false,
+        active: true
+      };
+      d += recovery ? 11.2 : 6.8 - Math.min(index * 0.15, 1.25);
+      return item;
+    });
   }
 
   function createBoostZones(tutorialPhase) {
@@ -806,7 +830,7 @@
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Mixed pattern: blocks, barriers & gates")
+      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Long cosmic run: mixed patterns & recovery")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -818,6 +842,10 @@
     if (isFinalResult) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; final score ${state.score}`;
+    } else if (isLevelThree() && obstacle && obstacle.recovery) {
+      instructionText.textContent = "Recovery space — stabilize speed";
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = `Recovery zone &mdash; prepare for pattern ${state.completedMoves + 1} of ${mixedMoveCount}`;
     } else if (isLevelThree() && state.laneLockTimer > 0) {
       const safeLane = 1 - state.laneLockLane;
       instructionText.textContent = "Lane lock — stay on the safe route";
@@ -1112,12 +1140,20 @@
     if (state.phase === "ready") {
       targetSpeed = 0.14; // whisper-slow living atmosphere behind ready state
     } else if (state.phase === "running") {
+      const stageBoost = isLevelThree()
+        ? Math.min(0.42, state.completedMoves * 0.035)
+        : 0;
       targetSpeed = Math.min(
-        FREE_CRUISE_SPEED,
+        FREE_CRUISE_SPEED * (isLevelThree() ? 1.08 : 1),
         BASE_CRUISE_SPEED
           + state.totalObstaclesCleared * (state.tutorialPhase === 2 ? 0.12 : 0.08)
           + Math.min(state.elapsed * 0.018, 0.18)
+          + stageBoost
       );
+
+      if (obstacle && obstacle.recovery) {
+        targetSpeed = Math.min(targetSpeed, 0.82);
+      }
 
       if (obstacle && obstacle.active && state.targetLane === obstacle.lane) {
         // Ease to a stop before the obstacle, giving the player time to switch.
@@ -1240,6 +1276,13 @@
         if (!state.warningBeepPlayed && nextObstacle.d <= OBSTACLE_WARNING_D) {
           audio.playWarningBeep();
           state.warningBeepPlayed = true;
+        }
+
+        if (isLevelThree()
+          && nextObstacle.d <= 3.2
+          && !nextObstacle.finalWarningPlayed) {
+          audio.playWarningBeep();
+          nextObstacle.finalWarningPlayed = true;
         }
 
         const passed = nextObstacle.d < D_PLAYER - 0.18;
