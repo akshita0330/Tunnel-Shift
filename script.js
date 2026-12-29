@@ -602,6 +602,8 @@
     const lanes = tutorialPhase === 2 ? [1, 0, 1, 0, 1] : [0, 1];
     return lanes.map((lane, index) => ({
       lane,
+      paired: tutorialPhase === 2 && index < 4,
+      pairIndex: tutorialPhase === 2 ? Math.floor(index / 2) + 1 : 0,
       type: tutorialPhase === 2
         ? (index === 4 ? "gate" : "stationary")
         : (index % 2 === 0 ? "stationary" : "moving"),
@@ -669,6 +671,13 @@
   const speedStreaks = Array.from({ length: 12 }, (_, i) => ({
     laneX: [-0.9, -0.78, -0.66, 0.66, 0.78, 0.9][i % 6],
     d: (i * 1.67) % D_FAR
+  }));
+
+  const cosmicStars = Array.from({ length: 42 }, (_, i) => ({
+    x: ((i * 83) % 997) / 997,
+    y: ((i * 47 + 19) % 640) / 640,
+    size: 0.6 + ((i * 29) % 100) / 90,
+    phase: (i * 1.31) % (Math.PI * 2)
   }));
 
   // Viewport geometry
@@ -762,7 +771,7 @@
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Level 3: Emerald turbo tunnel")
+      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Cosmic route: paired obstacle pairs")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -781,7 +790,7 @@
       const safeLane = 1 - obstacle.lane;
       instructionText.textContent = "Gate illuminated — switch lane";
       subStatus.classList.add("state-warn");
-      subStatus.innerHTML = `Warning &mdash; switch ${laneName(safeLane)} before the obstacle appears`;
+      subStatus.innerHTML = `Paired-route warning &mdash; switch ${laneName(safeLane)} before the obstacle appears`;
       showLaneHint(safeLane);
     } else if (state.tutorialPhase === 1 && isCleared) {
       subStatus.classList.add("state-success");
@@ -1211,10 +1220,10 @@
   function drawBackground() {
     const bg = ctx.createLinearGradient(0, 0, 0, vh);
     if (isLevelThree()) {
-      bg.addColorStop(0, "#020d12");
-      bg.addColorStop(0.32, "#06251f");
-      bg.addColorStop(0.55, "#072c32");
-      bg.addColorStop(1, "#02080a");
+      bg.addColorStop(0, "#02051c");
+      bg.addColorStop(0.32, "#09164a");
+      bg.addColorStop(0.55, "#071127");
+      bg.addColorStop(1, "#02040d");
     } else {
       bg.addColorStop(0, "#020713");
       bg.addColorStop(0.32, "#07172d");
@@ -1252,6 +1261,22 @@
     }
     ctx.fillStyle = violetGlow;
     ctx.fillRect(0, 0, vw, vh);
+
+    if (isLevelThree()) {
+      ctx.save();
+      cosmicStars.forEach((star) => {
+        const flicker = 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(state.elapsed * 1.7 + star.phase));
+        const x = star.x * vw;
+        const y = star.y * horizonY * 1.42;
+        ctx.beginPath();
+        ctx.arc(x, y, star.size * flicker, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(220, 236, 255, ${(0.42 + flicker * 0.48).toFixed(3)})`;
+        ctx.shadowColor = star.phase % 2 > 1 ? "#73dfff" : "#ffc46b";
+        ctx.shadowBlur = star.size * 4;
+        ctx.fill();
+      });
+      ctx.restore();
+    }
   }
 
   function drawTunnelArches() {
@@ -1283,7 +1308,7 @@
       ctx.lineTo(br.x, br.y);
 
       const archColor = isLevelThree()
-        ? (i % 3 === 0 ? "255, 156, 54" : i % 3 === 1 ? "54, 229, 169" : "54, 196, 208")
+        ? (i % 6 === 0 ? "255, 94, 156" : i % 6 === 1 ? "255, 178, 76" : i % 6 === 2 ? "255, 238, 104" : i % 6 === 3 ? "72, 229, 164" : i % 6 === 4 ? "67, 194, 255" : "173, 112, 255")
         : (i % 2 === 0 ? "138, 84, 255" : "196, 102, 255");
       ctx.strokeStyle = `rgba(${archColor}, ${(fade * 0.32).toFixed(3)})`;
       ctx.lineWidth = Math.max(1, bl.scale * 4.5);
@@ -1323,9 +1348,9 @@
     // Base dark reflective tunnel deck
     const roadGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
     if (isLevelThree()) {
-      roadGrad.addColorStop(0, "rgba(34, 166, 123, 0.42)");
-      roadGrad.addColorStop(0.28, "rgba(8, 48, 43, 0.96)");
-      roadGrad.addColorStop(1, "rgba(2, 18, 20, 0.98)");
+      roadGrad.addColorStop(0, "rgba(56, 73, 154, 0.44)");
+      roadGrad.addColorStop(0.28, "rgba(12, 25, 72, 0.96)");
+      roadGrad.addColorStop(1, "rgba(2, 7, 28, 0.98)");
     } else {
       roadGrad.addColorStop(0, "rgba(82, 44, 152, 0.38)");
       roadGrad.addColorStop(0.28, "rgba(15, 12, 44, 0.94)");
@@ -1412,7 +1437,9 @@
       ctx.beginPath();
       ctx.moveTo(pL.x, pL.y);
       ctx.lineTo(pR.x, pR.y);
-      const gridColor = i % 2 === 0 ? "0, 234, 255" : "150, 85, 255";
+      const gridColor = isLevelThree()
+        ? (i % 6 === 0 ? "255, 94, 156" : i % 6 === 1 ? "255, 178, 76" : i % 6 === 2 ? "255, 238, 104" : i % 6 === 3 ? "72, 229, 164" : i % 6 === 4 ? "67, 194, 255" : "173, 112, 255")
+        : (i % 2 === 0 ? "0, 234, 255" : "150, 85, 255");
       ctx.strokeStyle = `rgba(${gridColor}, ${alpha.toFixed(3)})`;
       ctx.lineWidth = Math.max(0.75, pL.scale * 1.4);
       ctx.stroke();
@@ -1426,6 +1453,8 @@
     if (isLevelThree()) {
       drawGlowingRail(-1.0, 5.2, "rgba(54, 229, 169, 0.98)", "#baffdd");
       drawGlowingRail(1.0, 5.2, "rgba(54, 196, 208, 0.98)", "#ffb44f");
+      drawRainbowRail(-1.0);
+      drawRainbowRail(1.0);
     } else {
       drawGlowingRail(-1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
       drawGlowingRail(1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
@@ -1491,6 +1520,22 @@
           : `rgba(0, 220, 255, ${(fade * 0.26).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.7, reflectionStart.scale * 1.7);
         ctx.stroke();
+
+        if (isLevelThree()) {
+          const cx = (farLeft.x + farRight.x + nearRight.x + nearLeft.x) * 0.25;
+          const cy = (farLeft.y + farRight.y + nearRight.y + nearLeft.y) * 0.25;
+          const rx = Math.abs(nearRight.x - nearLeft.x) * 0.22;
+          const ry = Math.abs(nearLeft.y - farLeft.y) * 0.38;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - ry);
+          ctx.lineTo(cx + rx, cy);
+          ctx.lineTo(cx, cy + ry);
+          ctx.lineTo(cx - rx, cy);
+          ctx.closePath();
+          ctx.strokeStyle = `rgba(122, 170, 255, ${(fade * 0.32 * pulse).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.5, panelNear < 2 ? 1.2 : 0.7);
+          ctx.stroke();
+        }
       });
     }
     ctx.restore();
@@ -1543,6 +1588,31 @@
     drawTaperedBand(nearHalfWidth * 3.1, glowColor, 0.14);
     drawTaperedBand(nearHalfWidth * 1.5, glowColor, 0.44);
     drawTaperedBand(nearHalfWidth * 0.48, coreColor, 0.96);
+    ctx.restore();
+  }
+
+  function drawRainbowRail(laneX) {
+    if (!isLevelThree()) return;
+    const far = project(laneX, D_FAR, 0);
+    const near = project(laneX, 0, 0);
+    const gradient = ctx.createLinearGradient(near.x, near.y, far.x, far.y);
+    gradient.addColorStop(0, "#ff6bc3");
+    gradient.addColorStop(0.16, "#ffb44f");
+    gradient.addColorStop(0.34, "#ffe76b");
+    gradient.addColorStop(0.52, "#54e59c");
+    gradient.addColorStop(0.72, "#43c8ff");
+    gradient.addColorStop(0.88, "#9d7cff");
+    gradient.addColorStop(1, "#ffffff");
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(far.x, far.y);
+    ctx.lineTo(near.x, near.y);
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = Math.max(1.8, near.scale * 3.2);
+    ctx.shadowColor = "#73baff";
+    ctx.shadowBlur = 14;
+    ctx.stroke();
     ctx.restore();
   }
 
