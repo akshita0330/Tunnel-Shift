@@ -9,6 +9,7 @@
 
   const instructionText = document.getElementById("instructionText");
   const subStatus = document.getElementById("subStatus");
+  const phaseProgress = document.getElementById("phaseProgress");
   const keyGroupLeft = document.getElementById("keyGroupLeft");
   const keyGroupRight = document.getElementById("keyGroupRight");
 
@@ -16,6 +17,7 @@
   const rightBtn = document.getElementById("rightBtn");
   const startBtn = document.getElementById("startBtn");
   const continueReplayBtn = document.getElementById("continueReplayBtn");
+  const continueReplayLabel = document.getElementById("continueReplayLabel");
   const replayBtn = document.getElementById("replayBtn");
   const audioBtn = document.getElementById("audioBtn");
   const audioIconOn = document.getElementById("audioIconOn");
@@ -157,8 +159,8 @@
     }
 
     _startMusicSequencer() {
-      // 86 BPM eighth-notes -> ~348ms per step
-      const stepMs = 348;
+      // 96 BPM eighth-notes -> ~313ms per step
+      const stepMs = 313;
       this._playMusicStep();
       this.musicTimer = window.setInterval(() => {
         if (!this.ctx || this.ctx.state !== "running") return;
@@ -369,6 +371,25 @@
       });
     }
 
+    playWarningBeep() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(740, now);
+      osc.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.075, now + 0.018);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+      osc.connect(env);
+      env.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.22);
+    }
+
     toggle() {
       this.enabled = !this.enabled;
       if (this.enabled && !this.started) {
@@ -389,12 +410,23 @@
   const D_FAR = 20.0;
   const D_PLAYER = 0.48;
   const OBSTACLE_START_D = 5.8;
+  const OBSTACLE_GAP_D = 7.8;
+  const OBSTACLE_WARNING_D = 4.8;
   const OBSTACLE_SAFE_STOP_D = D_PLAYER + 1.18;
   const BASE_CRUISE_SPEED = 0.78; // Slow, calm, forgiving tutorial pace
   const FREE_CRUISE_SPEED = 1.12; // Still gentle after clearing obstacle
 
+  function createObstacles(tutorialPhase) {
+    const obstacles = [{ lane: 0, d: OBSTACLE_START_D, active: true }];
+    if (tutorialPhase === 2) {
+      obstacles.push({ lane: 1, d: OBSTACLE_START_D + OBSTACLE_GAP_D, active: true });
+    }
+    return obstacles;
+  }
+
   const state = {
     phase: "ready", // 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
+    tutorialPhase: 1,
     targetLane: 0, // 0 = left, 1 = right
     lanePos: 0, // smoothly eases 0 -> 1 (left -> right)
     laneVel: 0,
@@ -402,10 +434,12 @@
     speed: 0,
     scrollOffset: 0,
     elapsed: 0,
-    obstacleD: OBSTACLE_START_D,
-    obstacleActive: true,
-    hasSwitchedOnce: false,
+    obstacles: createObstacles(1),
+    obstacleIndex: 0,
+    completedMoves: 0,
+    warningBeepPlayed: false,
     passPulse: 0, // glowing ripple when clearing obstacle
+    passLane: 1,
     warnPulse: 0, // soft pulse when paused at obstacle
     switchFlash: 0, // brief glow trail on lane switch
     switchDir: 0
@@ -458,16 +492,42 @@
   // ---------------------------------------------------------------------------
   // UI Synchronization
   // ---------------------------------------------------------------------------
+  function currentObstacle() {
+    return state.obstacles[state.obstacleIndex] || null;
+  }
+
+  function laneName(lane) {
+    return lane === 0 ? "left" : "right";
+  }
+
+  function laneKeys(lane) {
+    return lane === 0 ? "<strong>&larr;</strong> or <strong>A</strong>" : "<strong>&rarr;</strong> or <strong>D</strong>";
+  }
+
+  function showLaneHint(lane) {
+    const group = lane === 0 ? keyGroupLeft : keyGroupRight;
+    const button = lane === 0 ? leftBtn : rightBtn;
+    group.classList.add("hint-pulse");
+    button.classList.add("hint-pulse");
+  }
+
   function syncUI() {
     const isReady = state.phase === "ready";
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
+    const obstacle = currentObstacle();
+    const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
+    phaseProgress.textContent = state.tutorialPhase === 2
+      ? `PHASE 2 · ${state.completedMoves}/2`
+      : "PHASE 1 / 2";
+    continueReplayLabel.textContent = state.tutorialPhase === 1 ? "NEXT PHASE" : "REPLAY";
 
-    // Keep the required short instruction prominently visible
-    instructionText.textContent = "Switch lanes to avoid obstacles";
+    instructionText.textContent = state.tutorialPhase === 2
+      ? (isCleared ? "Phase 2 complete" : "Switch twice to clear both lanes")
+      : (isCleared ? "Phase 1 complete" : "Switch lanes to avoid obstacles");
 
     subStatus.classList.remove("state-warn", "state-success");
     keyGroupRight.classList.remove("hint-pulse");
@@ -475,24 +535,44 @@
     keyGroupLeft.classList.remove("hint-pulse");
     leftBtn.classList.remove("hint-pulse");
 
-    if (isReady) {
+    if (state.tutorialPhase === 2 && isCleared) {
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = "Two moves complete &mdash; tap <strong>REPLAY</strong> or press <strong>R</strong> to restart";
+    } else if (state.tutorialPhase === 1 && isCleared) {
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = "Phase 1 complete &mdash; tap <strong>NEXT PHASE</strong> or press <strong>R</strong> to replay";
+    } else if (state.tutorialPhase === 2 && isPaused) {
+      const safeLane = 1 - obstacle.lane;
+      subStatus.classList.add("state-warn");
+      subStatus.innerHTML = `Obstacle ahead &mdash; move ${state.completedMoves + 1} of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      showLaneHint(safeLane);
+    } else if (state.tutorialPhase === 2 && isReady) {
+      const safeLane = obstacle ? 1 - obstacle.lane : 1;
+      subStatus.innerHTML = `Move 1 of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      showLaneHint(safeLane);
+    } else if (state.tutorialPhase === 2 && obstacle && needsSwitch) {
+      const safeLane = 1 - obstacle.lane;
+      subStatus.innerHTML = `Move ${state.completedMoves + 1} of 2: switch ${laneName(safeLane)} with ${laneKeys(safeLane)} &bull; <strong>R</strong> restarts`;
+      showLaneHint(safeLane);
+    } else if (state.tutorialPhase === 2 && obstacle) {
+      subStatus.innerHTML = `Stay ${laneName(state.targetLane)} to clear obstacle ${state.completedMoves + 1} of 2 &bull; <strong>R</strong> restarts`;
+    } else if (isReady) {
       subStatus.innerHTML = "Press <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
-      keyGroupRight.classList.add("hint-pulse");
-      rightBtn.classList.add("hint-pulse");
+      showLaneHint(1);
     } else if (isPaused) {
       subStatus.classList.add("state-warn");
-      subStatus.innerHTML = "Obstacle ahead &mdash; switch right with <strong>&rarr;</strong> or <strong>D</strong>";
-      keyGroupRight.classList.add("hint-pulse");
-      rightBtn.classList.add("hint-pulse");
+      const safeLane = obstacle ? 1 - obstacle.lane : 1;
+      subStatus.innerHTML = `Obstacle ahead &mdash; switch ${laneName(safeLane)} with ${laneKeys(safeLane)}`;
+      showLaneHint(safeLane);
     } else if (isCleared) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = "Nice shift! Lane clear &mdash; keep switching with <strong>&larr;</strong> / <strong>&rarr;</strong> or <strong>A</strong> / <strong>D</strong>";
-    } else if (state.obstacleActive && state.targetLane === 0) {
-      subStatus.innerHTML = "Right lane is clear &mdash; press <strong>&rarr;</strong> or <strong>D</strong>";
-      keyGroupRight.classList.add("hint-pulse");
-      rightBtn.classList.add("hint-pulse");
+    } else if (obstacle && needsSwitch) {
+      const safeLane = 1 - obstacle.lane;
+      subStatus.innerHTML = `${laneName(safeLane)} lane is clear &mdash; press ${laneKeys(safeLane)}`;
+      showLaneHint(safeLane);
     } else {
-      subStatus.innerHTML = "Right lane clear &mdash; cruise past the obstacle";
+      subStatus.innerHTML = `Nice shift! Stay ${laneName(state.targetLane)} to pass the obstacle`;
     }
   }
 
@@ -518,22 +598,39 @@
     }
   }
 
-  function restartTutorial() {
-    audio.init();
-    state.phase = "running";
+  function resetPhase(tutorialPhase, runtimePhase) {
+    state.tutorialPhase = tutorialPhase;
+    state.phase = runtimePhase;
     state.targetLane = 0;
     state.lanePos = 0;
     state.laneVel = 0;
     state.tilt = 0;
-    state.speed = 0.25;
-    state.obstacleD = OBSTACLE_START_D;
-    state.obstacleActive = true;
-    state.hasSwitchedOnce = false;
+    state.speed = runtimePhase === "ready" ? 0 : 0.25;
+    state.scrollOffset = 0;
+    state.obstacles = createObstacles(tutorialPhase);
+    state.obstacleIndex = 0;
+    state.completedMoves = 0;
+    state.warningBeepPlayed = false;
     state.passPulse = 0;
+    state.passLane = 1;
     state.warnPulse = 0;
     state.switchFlash = 0;
     state.switchDir = 0;
     syncUI();
+  }
+
+  function restartTutorial() {
+    audio.init();
+    resetPhase(state.tutorialPhase, "running");
+  }
+
+  function continueTutorial() {
+    audio.init();
+    if (state.tutorialPhase === 1 && state.phase === "cleared") {
+      resetPhase(2, "ready");
+    } else {
+      restartTutorial();
+    }
   }
 
   function switchLane(target) {
@@ -550,13 +647,12 @@
 
     if (clamped !== state.targetLane) {
       state.targetLane = clamped;
-      state.hasSwitchedOnce = true;
       state.switchFlash = 1.0;
       state.switchDir = dir;
       audio.playLaneSwitch(dir);
 
-      // Resume gracefully if paused gently in front of the obstacle
-      if (state.phase === "paused_at_obstacle" && clamped === 1) {
+      const obstacle = currentObstacle();
+      if (state.phase === "paused_at_obstacle" && obstacle && clamped !== obstacle.lane) {
         state.phase = "running";
       }
 
@@ -600,7 +696,7 @@
   bindTouchButton(rightBtn, 1);
 
   startBtn.addEventListener("click", startTutorial);
-  continueReplayBtn.addEventListener("click", restartTutorial);
+  continueReplayBtn.addEventListener("click", continueTutorial);
   replayBtn.addEventListener("click", restartTutorial);
 
   audioBtn.addEventListener("click", () => {
@@ -662,20 +758,26 @@
 
     // Speed & obstacle progression
     let targetSpeed = 0;
+    const obstacle = currentObstacle();
 
     if (state.phase === "ready") {
       targetSpeed = 0.14; // whisper-slow living atmosphere behind ready state
     } else if (state.phase === "running") {
       targetSpeed = BASE_CRUISE_SPEED;
 
-      // Forgiving deceleration if approaching the left-lane obstacle without switching
-      if (state.obstacleActive && state.lanePos < 0.56) {
-        const distAhead = state.obstacleD - OBSTACLE_SAFE_STOP_D;
+      if (obstacle && obstacle.active && state.targetLane === obstacle.lane) {
+        if (state.tutorialPhase === 2 && !state.warningBeepPlayed && obstacle.d <= OBSTACLE_WARNING_D) {
+          audio.playWarningBeep();
+          state.warningBeepPlayed = true;
+        }
+
+        // Ease to a stop before the obstacle, giving the player time to switch.
+        const distAhead = obstacle.d - OBSTACLE_SAFE_STOP_D;
         if (distAhead < 1.8) {
           targetSpeed = Math.max(0, BASE_CRUISE_SPEED * (distAhead / 1.8));
         }
         if (distAhead <= 0.02) {
-          state.obstacleD = OBSTACLE_SAFE_STOP_D;
+          obstacle.d = OBSTACLE_SAFE_STOP_D;
           state.speed = 0;
           state.phase = "paused_at_obstacle";
           audio.playGentlePause();
@@ -686,8 +788,7 @@
       targetSpeed = 0;
       state.warnPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.2);
 
-      // If the player drifts right out of the blocked lane, resume smoothly
-      if (state.lanePos >= 0.42 && state.targetLane === 1) {
+      if (obstacle && state.targetLane !== obstacle.lane) {
         state.phase = "running";
         syncUI();
       }
@@ -709,22 +810,47 @@
       }
     }
 
-    // Move the single stationary obstacle toward the player when running/cleared
-    if ((state.phase === "running" || state.phase === "cleared") && state.obstacleActive) {
-      state.obstacleD -= state.speed * dt;
+    if (state.phase === "running" || state.phase === "cleared") {
+      state.obstacles.forEach((item) => {
+        if (item.active) {
+          item.d -= state.speed * dt;
+        }
+      });
 
-      // Cleanly passed the obstacle in the clear right lane!
-      if (state.phase === "running" && state.obstacleD < D_PLAYER - 0.18 && state.lanePos >= 0.45) {
-        state.phase = "cleared";
-        state.passPulse = 1.0;
-        audio.playObstacleCleared();
-        syncUI();
+      const nextObstacle = currentObstacle();
+      if (state.phase === "running" && nextObstacle && nextObstacle.active) {
+        const passed = nextObstacle.d < D_PLAYER - 0.18;
+        const laneCleared = state.targetLane !== nextObstacle.lane
+          && (nextObstacle.lane === 0 ? state.lanePos >= 0.45 : state.lanePos <= 0.55);
+
+        if (passed && laneCleared) {
+          nextObstacle.active = false;
+          state.obstacleIndex++;
+          state.completedMoves++;
+          state.warningBeepPlayed = false;
+          state.passPulse = 1.0;
+          state.passLane = state.targetLane;
+          audio.playObstacleCleared();
+
+          if (!currentObstacle()) {
+            state.phase = "cleared";
+          }
+          syncUI();
+        } else if (passed && !laneCleared) {
+          nextObstacle.d = OBSTACLE_SAFE_STOP_D;
+          state.speed = 0;
+          targetSpeed = 0;
+          state.phase = "paused_at_obstacle";
+          audio.playGentlePause();
+          syncUI();
+        }
       }
 
-      // Fade out and deactivate obstacle once safely behind the camera
-      if (state.obstacleD < -0.35) {
-        state.obstacleActive = false;
-      }
+      state.obstacles.forEach((item) => {
+        if (item.d < -0.35) {
+          item.active = false;
+        }
+      });
     }
 
     // Update live engine hum pitch & filter
@@ -821,52 +947,58 @@
     ctx.fillStyle = roadGrad;
     ctx.fill();
 
-    // Subtle lane tint separation: very faint cool tint on right clear lane when obstacle ahead
-    if (state.obstacleActive && state.phase !== "cleared") {
-      const fc = project(0, D_FAR, 0);
-      const nc = project(0, 0, 0);
+    const obstacle = currentObstacle();
+    if (obstacle && obstacle.active && state.phase !== "cleared") {
+      const blockedOuter = obstacle.lane === 0 ? -1 : 1;
+      const clearOuter = -blockedOuter;
+      const clearFar = project(clearOuter, D_FAR, 0);
+      const clearCenterFar = project(0, D_FAR, 0);
+      const clearNear = project(clearOuter, 0, 0);
+      const clearCenterNear = project(0, 0, 0);
 
-      // Right lane: calm clear glow
-      const rightGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
-      rightGrad.addColorStop(0, "rgba(0, 234, 255, 0.14)");
-      rightGrad.addColorStop(0.6, "rgba(0, 210, 255, 0.05)");
-      rightGrad.addColorStop(1, "rgba(0, 210, 255, 0.02)");
+      const clearGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
+      clearGrad.addColorStop(0, "rgba(0, 234, 255, 0.14)");
+      clearGrad.addColorStop(0.6, "rgba(0, 210, 255, 0.05)");
+      clearGrad.addColorStop(1, "rgba(0, 210, 255, 0.02)");
       ctx.beginPath();
-      ctx.moveTo(fc.x, fc.y);
-      ctx.lineTo(fr.x, fr.y);
-      ctx.lineTo(nr.x, nr.y);
-      ctx.lineTo(nc.x, nc.y);
+      ctx.moveTo(clearFar.x, clearFar.y);
+      ctx.lineTo(clearCenterFar.x, clearCenterFar.y);
+      ctx.lineTo(clearCenterNear.x, clearCenterNear.y);
+      ctx.lineTo(clearNear.x, clearNear.y);
       ctx.closePath();
-      ctx.fillStyle = rightGrad;
+      ctx.fillStyle = clearGrad;
       ctx.fill();
 
-      // Left lane: subtle amber caution tint ahead of obstacle when player is in left lane
-      if (state.lanePos < 0.5) {
-        const obsBack = project(-1.0, Math.min(D_FAR, state.obstacleD + 0.1), 0);
-        const obsBackC = project(0, Math.min(D_FAR, state.obstacleD + 0.1), 0);
-        const warnAlpha = state.phase === "paused_at_obstacle" ? 0.12 + state.warnPulse * 0.08 : 0.06;
-        ctx.beginPath();
-        ctx.moveTo(obsBack.x, obsBack.y);
-        ctx.lineTo(obsBackC.x, obsBackC.y);
-        ctx.lineTo(nc.x, nc.y);
-        ctx.lineTo(nl.x, nl.y);
-        ctx.closePath();
-        const lGrad = ctx.createLinearGradient(0, obsBack.y, 0, baseY);
-        lGrad.addColorStop(0, `rgba(255, 140, 56, ${warnAlpha.toFixed(3)})`);
-        lGrad.addColorStop(1, "rgba(255, 140, 56, 0.0)");
-        ctx.fillStyle = lGrad;
-        ctx.fill();
-      }
+      const obstacleDepth = Math.min(D_FAR, obstacle.d + 0.1);
+      const blockedFar = project(blockedOuter, obstacleDepth, 0);
+      const blockedCenterFar = project(0, obstacleDepth, 0);
+      const blockedCenterNear = project(0, 0, 0);
+      const blockedNear = project(blockedOuter, 0, 0);
+      const warnAlpha = state.phase === "paused_at_obstacle" ? 0.12 + state.warnPulse * 0.08 : 0.06;
+      ctx.beginPath();
+      ctx.moveTo(blockedFar.x, blockedFar.y);
+      ctx.lineTo(blockedCenterFar.x, blockedCenterFar.y);
+      ctx.lineTo(blockedCenterNear.x, blockedCenterNear.y);
+      ctx.lineTo(blockedNear.x, blockedNear.y);
+      ctx.closePath();
+      const warningGrad = ctx.createLinearGradient(0, blockedFar.y, 0, baseY);
+      warningGrad.addColorStop(0, `rgba(255, 140, 56, ${warnAlpha.toFixed(3)})`);
+      warningGrad.addColorStop(1, "rgba(255, 140, 56, 0.0)");
+      ctx.fillStyle = warningGrad;
+      ctx.fill();
     }
 
     // Pass celebration glow pulse in the right lane
     if (state.passPulse > 0) {
-      const fc = project(0, D_FAR, 0);
-      const nc = project(0, 0, 0);
+      const outer = state.passLane === 0 ? -1 : 1;
+      const fc = project(outer, D_FAR, 0);
+      const nc = project(outer, 0, 0);
+      const farCenter = project(0, D_FAR, 0);
+      const nearCenter = project(0, 0, 0);
       ctx.beginPath();
       ctx.moveTo(fc.x, fc.y);
-      ctx.lineTo(fr.x, fr.y);
-      ctx.lineTo(nr.x, nr.y);
+      ctx.lineTo(farCenter.x, farCenter.y);
+      ctx.lineTo(nearCenter.x, nearCenter.y);
       ctx.lineTo(nc.x, nc.y);
       ctx.closePath();
       ctx.fillStyle = `rgba(90, 255, 224, ${(state.passPulse * 0.16).toFixed(3)})`;
@@ -889,9 +1021,8 @@
       ctx.stroke();
     }
 
-    // Calm directional flow chevrons in the clear right lane while guiding first shift
-    if (state.obstacleActive && state.phase !== "cleared") {
-      drawClearLaneChevrons();
+    if (obstacle && obstacle.active && state.phase !== "cleared") {
+      drawClearLaneChevrons(1 - obstacle.lane);
     }
 
     // Crisp glowing outer borders + bold center lane divider
@@ -971,20 +1102,21 @@
     ctx.restore();
   }
 
-  function drawClearLaneChevrons() {
-    // Three gentle forward chevrons in the clear right lane — calm visual affordance
+  function drawClearLaneChevrons(lane) {
+    // Three gentle forward chevrons in the currently clear lane
     const phase = (state.elapsed * 0.9) % 1.0;
     const baseDepths = [1.8, 3.8, 5.8];
+    const laneX = lane === 0 ? -0.5 : 0.5;
 
     ctx.save();
     for (let i = 0; i < baseDepths.length; i++) {
       const d = baseDepths[i] - phase * 0.5;
       const pulse = 0.22 + 0.22 * Math.sin(state.elapsed * 3.2 - i * 1.1);
-      const c = project(0.5, d, 0.01);
-      const tip = project(0.5, d + 0.42, 0.01);
+      const c = project(laneX, d, 0.01);
+      const tip = project(laneX, d + 0.42, 0.01);
       const w = 0.16;
-      const left = project(0.5 - w, d - 0.05, 0.01);
-      const right = project(0.5 + w, d - 0.05, 0.01);
+      const left = project(laneX - w, d - 0.05, 0.01);
+      const right = project(laneX + w, d - 0.05, 0.01);
 
       ctx.beginPath();
       ctx.moveTo(left.x, left.y);
@@ -999,14 +1131,13 @@
     ctx.restore();
   }
 
-  function drawObstacle() {
-    if (!state.obstacleActive) return;
-    const d = state.obstacleD;
+  function drawObstacle(obstacle) {
+    const d = obstacle.d;
     if (d < -0.15 || d > D_FAR) return;
 
-    // Obstacle fills ~76% of the left lane width (laneX from -0.88 to -0.12)
-    const xL = -0.87;
-    const xR = -0.13;
+    const laneOffset = obstacle.lane === 0 ? 0 : 1;
+    const xL = -0.87 + laneOffset;
+    const xR = -0.13 + laneOffset;
     const height = 0.72;
     const thickness = 0.48;
 
@@ -1021,7 +1152,7 @@
     const backTR = project(xR, d + thickness, height);
 
     const alpha = d < 0.2 ? Math.max(0, (d + 0.15) / 0.35) : 1;
-    const pulse = state.phase === "paused_at_obstacle"
+    const pulse = state.phase === "paused_at_obstacle" && obstacle === currentObstacle()
       ? 0.7 + 0.3 * Math.sin(state.elapsed * 5.5)
       : 0.65 + 0.2 * Math.sin(state.elapsed * 2.8);
 
@@ -1324,14 +1455,16 @@
     drawRoadSurface();
     drawHorizonFade();
 
-    // Depth-sort obstacle and player properly
-    if (state.obstacleActive && state.obstacleD >= D_PLAYER) {
-      drawObstacle();
-      drawPlayerVehicle();
-    } else {
-      drawPlayerVehicle();
-      drawObstacle();
-    }
+    const activeObstacles = state.obstacles
+      .filter((obstacle) => obstacle.active)
+      .sort((a, b) => b.d - a.d);
+    activeObstacles
+      .filter((obstacle) => obstacle.d >= D_PLAYER)
+      .forEach(drawObstacle);
+    drawPlayerVehicle();
+    activeObstacles
+      .filter((obstacle) => obstacle.d < D_PLAYER)
+      .forEach(drawObstacle);
   }
 
   // ---------------------------------------------------------------------------
