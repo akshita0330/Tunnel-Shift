@@ -619,13 +619,15 @@
   const FREE_CRUISE_SPEED = 1.36; // Controlled acceleration after clearing obstacles
 
   function createObstacles(tutorialPhase) {
-    const lanes = tutorialPhase === 2 ? [1, 0, 1, 0, 1] : [0, 1];
+    const lanes = tutorialPhase === 2
+      ? [1, 0, 1, 0, 1, 0, 1, 0, 1, 0]
+      : [0, 1];
     return lanes.map((lane, index) => ({
       lane,
-      paired: tutorialPhase === 2 && index < 4,
+      paired: tutorialPhase === 2,
       pairIndex: tutorialPhase === 2 ? Math.floor(index / 2) + 1 : 0,
       type: tutorialPhase === 2
-        ? (index === 4 ? "gate" : "stationary")
+        ? (index % 3 === 2 ? "gate" : index % 2 === 1 ? "moving" : "stationary")
         : (index % 2 === 0 ? "stationary" : "moving"),
       d: (tutorialPhase === 2 ? 8.8 : OBSTACLE_START_D) + index * OBSTACLE_GAP_D,
       barrierWhooshPlayed: false,
@@ -790,7 +792,7 @@
     const isPaused = state.phase === "paused_at_obstacle";
     const isCleared = state.phase === "cleared";
     const isFinalResult = state.tutorialPhase === 2 && isCleared;
-    const mixedMoveCount = 5;
+    const mixedMoveCount = state.tutorialPhase === 2 ? state.obstacles.length : 2;
     const obstacle = currentObstacle();
     const needsSwitch = obstacle && state.targetLane === obstacle.lane && !isCleared;
 
@@ -804,7 +806,7 @@
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Cosmic route: paired obstacle pairs")
+      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Mixed pattern: blocks, barriers & gates")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -1604,13 +1606,19 @@
           const cy = (farLeft.y + farRight.y + nearRight.y + nearLeft.y) * 0.25;
           const rx = Math.abs(nearRight.x - nearLeft.x) * 0.22;
           const ry = Math.abs(nearLeft.y - farLeft.y) * 0.38;
+          const holo = ctx.createLinearGradient(cx - rx, cy, cx + rx, cy);
+          holo.addColorStop(0, `rgba(255, 94, 156, ${(fade * 0.32 * pulse).toFixed(3)})`);
+          holo.addColorStop(0.25, `rgba(255, 178, 76, ${(fade * 0.32 * pulse).toFixed(3)})`);
+          holo.addColorStop(0.5, `rgba(72, 229, 164, ${(fade * 0.32 * pulse).toFixed(3)})`);
+          holo.addColorStop(0.75, `rgba(67, 194, 255, ${(fade * 0.32 * pulse).toFixed(3)})`);
+          holo.addColorStop(1, `rgba(173, 112, 255, ${(fade * 0.32 * pulse).toFixed(3)})`);
           ctx.beginPath();
           ctx.moveTo(cx, cy - ry);
           ctx.lineTo(cx + rx, cy);
           ctx.lineTo(cx, cy + ry);
           ctx.lineTo(cx - rx, cy);
           ctx.closePath();
-          ctx.strokeStyle = `rgba(122, 170, 255, ${(fade * 0.32 * pulse).toFixed(3)})`;
+          ctx.strokeStyle = holo;
           ctx.lineWidth = Math.max(0.5, panelNear < 2 ? 1.2 : 0.7);
           ctx.stroke();
         }
@@ -2225,6 +2233,25 @@
     ctx.shadowColor = `rgba(${alternateAccent}, 0.95)`;
     ctx.shadowBlur = Math.max(6, frontBL.scale * 14);
     ctx.fillRect(frontTL.x + frontW * 0.14, frontTL.y + frontH * 0.08, frontW * 0.72, Math.max(2, frontH * 0.075));
+
+    if (isLevelThree()) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < 12; i++) {
+        const phase = (state.elapsed * 0.9 + i * 0.173) % 1;
+        const sparkX = frontTL.x + frontW * (0.08 + ((i * 37) % 84) / 100);
+        const sparkY = frontTL.y + frontH * (0.18 + phase * 0.64);
+        const sparkSize = Math.max(0.8, frontBL.scale * (1.2 + (i % 3)));
+        ctx.beginPath();
+        ctx.arc(sparkX, sparkY, sparkSize, 0, Math.PI * 2);
+        const sparkColor = i % 3 === 0 ? "#ffb44f" : i % 3 === 1 ? "#54e59c" : "#43c8ff";
+        ctx.fillStyle = i % 3 === 0 ? "rgba(255,180,79,0.9)" : i % 3 === 1 ? "rgba(84,229,156,0.86)" : "rgba(67,200,255,0.86)";
+        ctx.shadowColor = sparkColor;
+        ctx.shadowBlur = sparkSize * 3.5;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     ctx.restore();
   }
