@@ -465,6 +465,27 @@
       });
     }
 
+    playGateCue() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [392, 523.25, 659.25].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 1 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.055);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.08, now + 0.28);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now + i * 0.055);
+        env.gain.linearRampToValueAtTime(0.07, now + i * 0.055 + 0.018);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(now + i * 0.055);
+        osc.stop(now + 0.42);
+      });
+    }
+
     playEnergyCharge() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
@@ -522,10 +543,14 @@
     return lanes.map((lane, index) => ({
       lane,
       type: tutorialPhase === 2
-        ? (index === 0 ? "stationary" : index === 1 ? "moving" : "gate")
+        ? (index === 2 ? "gate" : "stationary")
         : (index % 2 === 0 ? "stationary" : "moving"),
-      d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
+      d: (tutorialPhase === 2 ? 8.8 : OBSTACLE_START_D) + index * OBSTACLE_GAP_D,
       barrierWhooshPlayed: false,
+      cuePlayed: false,
+      revealed: tutorialPhase !== 2,
+      cueD: 7.6,
+      revealD: 6.2,
       active: true
     }));
   }
@@ -675,6 +700,12 @@
     if (isFinalResult) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 3 UNLOCKED</strong> &mdash; score ${state.score}`;
+    } else if (isLevelThree() && obstacle && obstacle.cuePlayed && !obstacle.revealed) {
+      const safeLane = 1 - obstacle.lane;
+      instructionText.textContent = "Gate illuminated — switch lane";
+      subStatus.classList.add("state-warn");
+      subStatus.innerHTML = `Warning &mdash; switch ${laneName(safeLane)} before the obstacle appears`;
+      showLaneHint(safeLane);
     } else if (state.tutorialPhase === 1 && isCleared) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = "First pair clear &mdash; tap <strong>MIXED CHALLENGE</strong>";
@@ -987,6 +1018,16 @@
 
       const nextObstacle = currentObstacle();
       if (state.phase === "running" && nextObstacle && nextObstacle.active) {
+        if (isLevelThree() && nextObstacle.d <= nextObstacle.cueD && !nextObstacle.cuePlayed) {
+          nextObstacle.cuePlayed = true;
+          audio.playGateCue();
+          audio.playWarningBeep();
+          syncUI();
+        }
+        if (isLevelThree() && nextObstacle.d <= nextObstacle.revealD) {
+          nextObstacle.revealed = true;
+        }
+
         if (nextObstacle.type === "moving"
           && !nextObstacle.barrierWhooshPlayed
           && nextObstacle.d <= OBSTACLE_BARRIER_WHOOSH_D) {
@@ -1539,7 +1580,70 @@
     ctx.restore();
   }
 
+  function drawIlluminatedWarningGate(obstacle) {
+    if (!isLevelThree() || obstacle.revealed || !obstacle.cuePlayed) return;
+
+    const laneCenter = obstacle.lane === 0 ? -0.5 : 0.5;
+    const d = Math.max(0.35, obstacle.d);
+    const pulse = 0.72 + 0.28 * Math.sin(state.elapsed * 5.2);
+    const left = project(laneCenter - 0.42, d, 0.04);
+    const right = project(laneCenter + 0.42, d, 0.04);
+    const ringFar = project(laneCenter, d + 0.18, 0.04);
+    const ringNear = project(laneCenter, d - 0.05, 0.04);
+    const radiusX = Math.max(12, (right.x - left.x) * 0.55);
+    const radiusY = Math.max(5, ringNear.scale * 18);
+
+    ctx.save();
+    ctx.translate(ringNear.x, ringNear.y);
+    ctx.scale(1, 0.34);
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusX * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(54, 229, 169, ${0.72 * pulse})`;
+    ctx.lineWidth = Math.max(2, ringNear.scale * 5);
+    ctx.shadowColor = "#36e5a9";
+    ctx.shadowBlur = Math.max(10, radiusX);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusX * 0.72 * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(54, 196, 208, ${0.88 * pulse})`;
+    ctx.lineWidth = Math.max(1.2, ringNear.scale * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 14; i++) {
+      const angle = i * 2.399 + state.elapsed * 1.8;
+      const spread = 0.32 + (i % 4) * 0.07;
+      const spark = project(
+        laneCenter + Math.cos(angle) * spread,
+        d + Math.sin(angle) * 0.18,
+        0.12 + (i % 5) * 0.05
+      );
+      const sparkSize = Math.max(1, spark.scale * (2.2 + (i % 3)));
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, sparkSize, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? "rgba(255, 156, 54, 0.9)" : "rgba(54, 196, 208, 0.72)";
+      ctx.shadowColor = i % 2 === 0 ? "#ff9c36" : "#36c4d0";
+      ctx.shadowBlur = sparkSize * 3;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.moveTo(left.x, left.y);
+    ctx.lineTo(ringFar.x, ringFar.y);
+    ctx.lineTo(right.x, right.y);
+    ctx.strokeStyle = `rgba(54, 196, 208, ${0.55 * pulse})`;
+    ctx.lineWidth = Math.max(1, ringNear.scale * 2);
+    ctx.shadowColor = "#36c4d0";
+    ctx.shadowBlur = Math.max(5, ringNear.scale * 8);
+    ctx.stroke();
+  }
+
   function drawObstaclePreview(obstacle) {
+    if (isLevelThree() && !obstacle.revealed) return;
     const previewD = Math.min(D_FAR, obstacle.d + 2.8);
     const laneCenter = obstacle.lane === 0 ? -0.5 : 0.5;
     const preview = project(laneCenter + obstacleSway(obstacle), previewD, 1.08);
@@ -1931,13 +2035,14 @@
     const activeObstacles = state.obstacles
       .filter((obstacle) => obstacle.active)
       .sort((a, b) => b.d - a.d);
+    activeObstacles.forEach(drawIlluminatedWarningGate);
     activeObstacles.forEach(drawObstaclePreview);
     activeObstacles
-      .filter((obstacle) => obstacle.d >= D_PLAYER)
+      .filter((obstacle) => obstacle.d >= D_PLAYER && (!isLevelThree() || obstacle.revealed))
       .forEach(drawGateAndBarrier);
     drawPlayerVehicle();
     activeObstacles
-      .filter((obstacle) => obstacle.d < D_PLAYER)
+      .filter((obstacle) => obstacle.d < D_PLAYER && (!isLevelThree() || obstacle.revealed))
       .forEach(drawGateAndBarrier);
   }
 
