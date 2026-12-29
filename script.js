@@ -488,7 +488,7 @@
     switchDir: 0
   };
 
-  // Subtle ambient tunnel light motes (strictly subtle & uncluttered)
+  // Cyan-purple tunnel particles drift toward the viewer.
   const motes = Array.from({ length: 24 }, (_, i) => ({
     side: i % 2 === 0 ? -1 : 1,
     d: (i / 24) * D_FAR,
@@ -1307,8 +1307,9 @@
     if (d < -0.15 || d > D_FAR) return;
 
     const laneOffset = obstacle.lane === 0 ? 0 : 1;
-    const xL = -0.87 + laneOffset;
-    const xR = -0.13 + laneOffset;
+    const laneSway = Math.sin(state.elapsed * 0.7 + obstacle.d * 0.25) * 0.06;
+    const xL = -0.87 + laneOffset + laneSway;
+    const xR = -0.13 + laneOffset + laneSway;
     const height = 0.72;
     const thickness = 0.48;
 
