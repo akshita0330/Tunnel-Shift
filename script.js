@@ -531,6 +531,46 @@
       });
     }
 
+    playBoost() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [220, 330, 440, 660].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 0 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 2.2, now + 0.42);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(0.075, now + 0.025);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(now + i * 0.018);
+        osc.stop(now + 0.58);
+      });
+
+      if (this.noiseBuffer) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(500, now);
+        filter.frequency.exponentialRampToValueAtTime(1800, now + 0.28);
+        filter.Q.value = 1.4;
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(0.12, now + 0.05);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+        noise.connect(filter);
+        filter.connect(env);
+        env.connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.52);
+      }
+    }
+
     toggle() {
       this.enabled = !this.enabled;
       if (this.enabled && !this.started) {
@@ -575,6 +615,15 @@
     }));
   }
 
+  function createBoostZones(tutorialPhase) {
+    if (tutorialPhase !== 2) return [];
+    return [
+      { lane: 0, d: 7.2, active: true },
+      { lane: 1, d: 23.0, active: true },
+      { lane: 0, d: 38.8, active: true }
+    ];
+  }
+
   const state = {
     phase: "ready", // 'ready' | 'running' | 'paused_at_obstacle' | 'cleared'
     tutorialPhase: 1,
@@ -589,6 +638,9 @@
     tunnelRotation: 0,
     elapsed: 0,
     obstacles: createObstacles(1),
+    boostZones: [],
+    boostTimer: 0,
+    boostFlash: 0,
     obstacleIndex: 0,
     completedMoves: 0,
     score: 0,
@@ -721,6 +773,9 @@
     if (isFinalResult) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 3 UNLOCKED</strong> &mdash; score ${state.score}`;
+    } else if (isLevelThree() && state.boostTimer > 0) {
+      subStatus.classList.add("state-success");
+      subStatus.innerHTML = `<strong>BOOST ACTIVE</strong> &mdash; ${state.boostTimer.toFixed(1)}s &mdash; hold your lane`;
     } else if (isLevelThree() && obstacle && obstacle.cuePlayed && !obstacle.revealed) {
       const safeLane = 1 - obstacle.lane;
       instructionText.textContent = "Gate illuminated — switch lane";
@@ -812,6 +867,9 @@
     state.scrollOffset = 0;
     state.tunnelRotation = 0;
     state.obstacles = createObstacles(tutorialPhase);
+    state.boostZones = createBoostZones(tutorialPhase);
+    state.boostTimer = 0;
+    state.boostFlash = 0;
     state.obstacleIndex = 0;
     state.completedMoves = 0;
     state.warningBeepPlayed = false;
@@ -970,6 +1028,8 @@
     // Decay visual pulses
     state.passPulse = Math.max(0, state.passPulse - dt * 1.15);
     state.switchFlash = Math.max(0, state.switchFlash - dt * 2.8);
+    state.boostTimer = Math.max(0, state.boostTimer - dt);
+    state.boostFlash = Math.max(0, state.boostFlash - dt * 2.2);
 
     // Speed & obstacle progression
     let targetSpeed = 0;
@@ -999,6 +1059,10 @@
           audio.playCrashSound();
           syncUI();
         }
+      }
+
+      if (state.boostTimer > 0) {
+        targetSpeed = Math.min(FREE_CRUISE_SPEED * 1.55, targetSpeed * 1.55);
       }
     } else if (state.phase === "paused_at_obstacle") {
       targetSpeed = 0;
@@ -1037,6 +1101,24 @@
       if (speedStreaks[i].d < 0.15) {
         speedStreaks[i].d += D_FAR;
       }
+    }
+
+    if (isLevelThree()) {
+      state.boostZones.forEach((zone) => {
+        if (!zone.active) return;
+        zone.d -= state.speed * dt;
+        if (zone.d < D_PLAYER - 0.12 && zone.d > D_PLAYER - 0.72) {
+          if (state.targetLane === zone.lane) {
+            zone.active = false;
+            state.boostTimer = 2.8;
+            state.boostFlash = 1;
+            state.score += 75;
+            audio.playBoost();
+            syncUI();
+          }
+        }
+        if (zone.d < -0.5) zone.active = false;
+      });
     }
 
     if (state.phase === "running" || state.phase === "cleared") {
@@ -1113,7 +1195,9 @@
     }
 
     // Update live engine hum pitch & filter
-    const engineRatio = Math.min(1, state.speed / FREE_CRUISE_SPEED);
+    const engineRatio = state.boostTimer > 0
+      ? Math.min(1.55, state.speed / FREE_CRUISE_SPEED)
+      : Math.min(1, state.speed / FREE_CRUISE_SPEED);
     audio.updateEngine(engineRatio, state.laneVel * 0.25);
     audio.updateMusicIntensity(engineRatio);
   }
@@ -1615,6 +1699,67 @@
     ctx.restore();
   }
 
+  function drawBoostZone(zone) {
+    if (!zone.active || zone.d < 0.05 || zone.d > D_FAR) return;
+
+    const laneX = zone.lane === 0 ? -0.5 : 0.5;
+    const center = project(laneX, zone.d, 0.035);
+    const left = project(laneX - 0.38, zone.d, 0.035);
+    const right = project(laneX + 0.38, zone.d, 0.035);
+    const width = Math.max(18, right.x - left.x);
+    const pulse = 0.72 + 0.28 * Math.sin(state.elapsed * 5.5);
+
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.scale(1, 0.28);
+    ctx.beginPath();
+    ctx.arc(0, 0, width * 0.55 * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(54, 229, 169, ${(0.9 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(2, center.scale * 6);
+    ctx.shadowColor = "#36e5a9";
+    ctx.shadowBlur = Math.max(12, width);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, width * 0.32 * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 156, 54, ${(0.95 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.5, center.scale * 3);
+    ctx.shadowColor = "#ff9c36";
+    ctx.shadowBlur = Math.max(8, width * 0.7);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 10; i++) {
+      const angle = i * 1.7 + state.elapsed * 2.2;
+      const spark = project(
+        laneX + Math.cos(angle) * (0.24 + (i % 3) * 0.07),
+        zone.d + Math.sin(angle) * 0.12,
+        0.08 + (i % 4) * 0.04
+      );
+      const radius = Math.max(1, spark.scale * (1.8 + (i % 3)));
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? "rgba(255, 156, 54, 0.92)" : "rgba(54, 196, 208, 0.82)";
+      ctx.shadowColor = i % 2 === 0 ? "#ff9c36" : "#36c4d0";
+      ctx.shadowBlur = radius * 3;
+      ctx.fill();
+    }
+
+    const trailStart = project(laneX, zone.d + 0.8, 0.02);
+    const trailEnd = project(laneX, zone.d - 0.35, 0.02);
+    ctx.beginPath();
+    ctx.moveTo(trailStart.x, trailStart.y);
+    ctx.lineTo(trailEnd.x, trailEnd.y);
+    ctx.strokeStyle = `rgba(54, 196, 208, ${(0.42 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(2, center.scale * 5);
+    ctx.shadowColor = "#36c4d0";
+    ctx.shadowBlur = Math.max(10, width);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawIlluminatedWarningGate(obstacle) {
     if (!isLevelThree() || obstacle.revealed || !obstacle.cuePlayed) return;
 
@@ -1932,6 +2077,24 @@
       ctx.fill();
     }
 
+    if (state.boostFlash > 0.02 || state.boostTimer > 0) {
+      const boostAlpha = state.boostFlash > 0 ? state.boostFlash : 0.18 + state.boostTimer * 0.12;
+      [-w * 0.24, w * 0.24].forEach((tx) => {
+        const trailGrad = ctx.createLinearGradient(tx, h * 0.28, tx, h * 1.32);
+        trailGrad.addColorStop(0, `rgba(54, 229, 169, ${(boostAlpha * 0.95).toFixed(3)})`);
+        trailGrad.addColorStop(0.45, `rgba(255, 156, 54, ${(boostAlpha * 0.65).toFixed(3)})`);
+        trailGrad.addColorStop(1, "rgba(54, 196, 208, 0)");
+        ctx.fillStyle = trailGrad;
+        ctx.beginPath();
+        ctx.moveTo(tx - w * 0.1, h * 0.26);
+        ctx.lineTo(tx + w * 0.1, h * 0.26);
+        ctx.lineTo(tx + w * 0.34, h * 1.25);
+        ctx.lineTo(tx - w * 0.34, h * 1.25);
+        ctx.closePath();
+        ctx.fill();
+      });
+    }
+
     // Transform to vehicle local space with smooth banking tilt
     ctx.translate(center.x, center.y);
     ctx.rotate(state.tilt);
@@ -2066,6 +2229,10 @@
     drawRoadSurface();
     drawSpeedStreaks();
     drawHorizonFade();
+
+    if (isLevelThree()) {
+      state.boostZones.forEach(drawBoostZone);
+    }
 
     const activeObstacles = state.obstacles
       .filter((obstacle) => obstacle.active)
