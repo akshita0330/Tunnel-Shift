@@ -164,6 +164,9 @@
       if (this.musicGain && this.ctx) {
         this.musicGain.gain.setTargetAtTime(0.32 + this.energy * 0.16, this.ctx.currentTime, 0.25);
       }
+      if (this.delayFeedback && this.ctx) {
+        this.delayFeedback.gain.setTargetAtTime(0.28 + this.energy * 0.12, this.ctx.currentTime, 0.35);
+      }
     }
 
     _startMusicSequencer() {
@@ -444,20 +447,47 @@
     playWarningBeep() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
-      const osc = this.ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(740, now);
-      osc.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+      [740, 980].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 0 ? "square" : "sine";
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.82, now + 0.18);
 
-      const env = this.ctx.createGain();
-      env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(0.075, now + 0.018);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(i === 0 ? 0.045 : 0.065, now + 0.018);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
 
-      osc.connect(env);
-      env.connect(this.sfxGain);
-      osc.start(now);
-      osc.stop(now + 0.22);
+        osc.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(now);
+        osc.stop(now + 0.24);
+      });
+    }
+
+    playEnergyCharge() {
+      if (!this.started || !this.ctx || !this.enabled) return;
+      const now = this.ctx.currentTime;
+      [110, 165, 220, 330].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = i % 2 === 0 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.55, now + 0.75);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(0.055, now + 0.16);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 900 + i * 250;
+        osc.connect(filter);
+        filter.connect(env);
+        env.connect(this.sfxGain);
+        osc.start(now + i * 0.035);
+        osc.stop(now + 0.86);
+      });
     }
 
     toggle() {
@@ -594,6 +624,10 @@
     return lane === 0 ? "<strong>&larr;</strong> or <strong>A</strong>" : "<strong>&rarr;</strong> or <strong>D</strong>";
   }
 
+  function isLevelThree() {
+    return state.tutorialPhase === 2;
+  }
+
   function obstacleName(obstacle) {
     if (!obstacle) return "Obstacle";
     return obstacle.type === "moving"
@@ -624,12 +658,12 @@
     phaseProgress.textContent = isFinalResult
       ? "LEVEL 3 UNLOCKED"
       : state.tutorialPhase === 2
-        ? `STEP 2 · ${state.completedMoves}/${mixedMoveCount}`
+        ? `LEVEL 3 · ${state.completedMoves}/${mixedMoveCount}`
         : "STEP 1 / 2";
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `RESULTS — ${state.score} PTS` : "Step 2: Combine blocks, barriers & gates")
+      ? (isFinalResult ? `RESULTS — ${state.score} PTS` : "Level 3: Green energy tunnel")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -697,6 +731,7 @@
     audio.init();
     if (state.phase === "ready") {
       state.phase = "running";
+      if (isLevelThree()) audio.playEnergyCharge();
       syncUI();
     }
   }
@@ -758,6 +793,7 @@
     const wasReady = state.phase === "ready";
     if (wasReady) {
       state.phase = "running";
+      if (isLevelThree()) audio.playEnergyCharge();
     }
 
     const clamped = target <= 0 ? 0 : 1;
@@ -1016,27 +1052,46 @@
   // ---------------------------------------------------------------------------
   function drawBackground() {
     const bg = ctx.createLinearGradient(0, 0, 0, vh);
-    bg.addColorStop(0, "#020713");
-    bg.addColorStop(0.32, "#07172d");
-    bg.addColorStop(0.55, "#051123");
-    bg.addColorStop(1, "#02060f");
+    if (isLevelThree()) {
+      bg.addColorStop(0, "#020d12");
+      bg.addColorStop(0.32, "#06251f");
+      bg.addColorStop(0.55, "#072c32");
+      bg.addColorStop(1, "#02080a");
+    } else {
+      bg.addColorStop(0, "#020713");
+      bg.addColorStop(0.32, "#07172d");
+      bg.addColorStop(0.55, "#051123");
+      bg.addColorStop(1, "#02060f");
+    }
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, vw, vh);
 
     // Calm radial cyan horizon glow at the vanishing point
     const glowRadius = Math.max(vw, vh) * 0.42;
     const hGlow = ctx.createRadialGradient(vw * 0.5, horizonY, 2, vw * 0.5, horizonY, glowRadius);
-    hGlow.addColorStop(0, "rgba(155, 105, 255, 0.38)");
-    hGlow.addColorStop(0.24, "rgba(92, 52, 205, 0.16)");
-    hGlow.addColorStop(0.58, "rgba(24, 16, 76, 0.08)");
+    if (isLevelThree()) {
+      hGlow.addColorStop(0, "rgba(255, 145, 38, 0.38)");
+      hGlow.addColorStop(0.24, "rgba(45, 209, 166, 0.18)");
+      hGlow.addColorStop(0.58, "rgba(24, 92, 72, 0.09)");
+    } else {
+      hGlow.addColorStop(0, "rgba(155, 105, 255, 0.38)");
+      hGlow.addColorStop(0.24, "rgba(92, 52, 205, 0.16)");
+      hGlow.addColorStop(0.58, "rgba(24, 16, 76, 0.08)");
+    }
     hGlow.addColorStop(1, "rgba(2, 7, 19, 0)");
     ctx.fillStyle = hGlow;
     ctx.fillRect(0, 0, vw, vh);
 
     const violetGlow = ctx.createRadialGradient(vw * 0.78, horizonY * 1.15, 1, vw * 0.78, horizonY * 1.15, glowRadius * 0.72);
-    violetGlow.addColorStop(0, "rgba(188, 95, 255, 0.2)");
-    violetGlow.addColorStop(0.55, "rgba(104, 50, 196, 0.08)");
-    violetGlow.addColorStop(1, "rgba(34, 12, 82, 0)");
+    if (isLevelThree()) {
+      violetGlow.addColorStop(0, "rgba(61, 231, 166, 0.22)");
+      violetGlow.addColorStop(0.55, "rgba(20, 150, 126, 0.09)");
+      violetGlow.addColorStop(1, "rgba(4, 35, 31, 0)");
+    } else {
+      violetGlow.addColorStop(0, "rgba(188, 95, 255, 0.2)");
+      violetGlow.addColorStop(0.55, "rgba(104, 50, 196, 0.08)");
+      violetGlow.addColorStop(1, "rgba(34, 12, 82, 0)");
+    }
     ctx.fillStyle = violetGlow;
     ctx.fillRect(0, 0, vw, vh);
   }
@@ -1064,7 +1119,9 @@
       ctx.quadraticCurveTo(crown.x, crown.y, tr.x, tr.y);
       ctx.lineTo(br.x, br.y);
 
-      const archColor = i % 2 === 0 ? "138, 84, 255" : "196, 102, 255";
+      const archColor = isLevelThree()
+        ? (i % 3 === 0 ? "255, 156, 54" : i % 3 === 1 ? "54, 229, 169" : "54, 196, 208")
+        : (i % 2 === 0 ? "138, 84, 255" : "196, 102, 255");
       ctx.strokeStyle = `rgba(${archColor}, ${(fade * 0.32).toFixed(3)})`;
       ctx.lineWidth = Math.max(1, bl.scale * 4.5);
       ctx.stroke();
@@ -1082,7 +1139,9 @@
       const fade = (1 - m.d / D_FAR) * 0.45;
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(0.8, p.scale * m.radius * 2.2), 0, Math.PI * 2);
-      const moteColor = i % 2 === 0 ? "0, 234, 255" : "166, 92, 255";
+      const moteColor = isLevelThree()
+        ? (i % 3 === 0 ? "255, 156, 54" : i % 3 === 1 ? "54, 229, 169" : "54, 196, 208")
+        : (i % 2 === 0 ? "0, 234, 255" : "166, 92, 255");
       ctx.fillStyle = `rgba(${moteColor}, ${fade.toFixed(3)})`;
       ctx.shadowColor = `rgba(${moteColor}, 0.8)`;
       ctx.shadowBlur = Math.max(1.5, p.scale * 4);
@@ -1100,9 +1159,15 @@
 
     // Base dark reflective tunnel deck
     const roadGrad = ctx.createLinearGradient(0, horizonY, 0, baseY);
-    roadGrad.addColorStop(0, "rgba(82, 44, 152, 0.38)");
-    roadGrad.addColorStop(0.28, "rgba(15, 12, 44, 0.94)");
-    roadGrad.addColorStop(1, "rgba(3, 12, 26, 0.98)");
+    if (isLevelThree()) {
+      roadGrad.addColorStop(0, "rgba(34, 166, 123, 0.42)");
+      roadGrad.addColorStop(0.28, "rgba(8, 48, 43, 0.96)");
+      roadGrad.addColorStop(1, "rgba(2, 18, 20, 0.98)");
+    } else {
+      roadGrad.addColorStop(0, "rgba(82, 44, 152, 0.38)");
+      roadGrad.addColorStop(0.28, "rgba(15, 12, 44, 0.94)");
+      roadGrad.addColorStop(1, "rgba(3, 12, 26, 0.98)");
+    }
 
     ctx.beginPath();
     ctx.moveTo(fl.x, fl.y);
@@ -1195,8 +1260,13 @@
     }
 
     // Crisp glowing outer borders + bold center lane divider
-    drawGlowingRail(-1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
-    drawGlowingRail(1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
+    if (isLevelThree()) {
+      drawGlowingRail(-1.0, 5.2, "rgba(54, 229, 169, 0.98)", "#baffdd");
+      drawGlowingRail(1.0, 5.2, "rgba(54, 196, 208, 0.98)", "#ffb44f");
+    } else {
+      drawGlowingRail(-1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
+      drawGlowingRail(1.0, 5.2, "rgba(0, 234, 255, 0.98)", "#e0feff");
+    }
     drawCenterDivider();
   }
 
@@ -1210,6 +1280,9 @@
       const panelNear = Math.max(0.05, nearD);
       const panelFar = Math.min(D_FAR, farD);
       const fade = Math.pow(1 - panelNear / D_FAR, 1.2);
+      const pulse = isLevelThree()
+        ? 0.72 + 0.28 * Math.sin(state.elapsed * 2.4 + i * 0.9)
+        : 1;
 
       [-1, 1].forEach((side) => {
         const leftX = side < 0 ? -0.94 : 0.06;
@@ -1226,13 +1299,22 @@
         ctx.lineTo(nearLeft.x, nearLeft.y);
         ctx.closePath();
         const panelGrad = ctx.createLinearGradient(farLeft.x, farLeft.y, nearRight.x, nearRight.y);
-        panelGrad.addColorStop(0, `rgba(24, 56, 142, ${(fade * 0.2).toFixed(3)})`);
-        panelGrad.addColorStop(0.48, `rgba(32, 119, 211, ${(fade * 0.16).toFixed(3)})`);
-        panelGrad.addColorStop(0.52, `rgba(194, 247, 255, ${(fade * 0.13).toFixed(3)})`);
-        panelGrad.addColorStop(1, `rgba(31, 29, 104, ${(fade * 0.17).toFixed(3)})`);
+        if (isLevelThree()) {
+          panelGrad.addColorStop(0, `rgba(34, 166, 123, ${(fade * 0.24 * pulse).toFixed(3)})`);
+          panelGrad.addColorStop(0.48, `rgba(54, 229, 169, ${(fade * 0.18 * pulse).toFixed(3)})`);
+          panelGrad.addColorStop(0.52, `rgba(255, 188, 74, ${(fade * 0.16 * pulse).toFixed(3)})`);
+          panelGrad.addColorStop(1, `rgba(54, 196, 208, ${(fade * 0.22 * pulse).toFixed(3)})`);
+        } else {
+          panelGrad.addColorStop(0, `rgba(24, 56, 142, ${(fade * 0.2).toFixed(3)})`);
+          panelGrad.addColorStop(0.48, `rgba(32, 119, 211, ${(fade * 0.16).toFixed(3)})`);
+          panelGrad.addColorStop(0.52, `rgba(194, 247, 255, ${(fade * 0.13).toFixed(3)})`);
+          panelGrad.addColorStop(1, `rgba(31, 29, 104, ${(fade * 0.17).toFixed(3)})`);
+        }
         ctx.fillStyle = panelGrad;
         ctx.fill();
-        ctx.strokeStyle = `rgba(75, 175, 255, ${(fade * 0.22).toFixed(3)})`;
+        ctx.strokeStyle = isLevelThree()
+          ? `rgba(54, 229, 169, ${(fade * 0.28 * pulse).toFixed(3)})`
+          : `rgba(75, 175, 255, ${(fade * 0.22).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.5, panelNear < 2 ? 1 : 0.7);
         ctx.stroke();
 
@@ -1241,7 +1323,9 @@
         ctx.beginPath();
         ctx.moveTo(reflectionStart.x, reflectionStart.y);
         ctx.lineTo(reflectionEnd.x, reflectionEnd.y);
-        ctx.strokeStyle = `rgba(0, 220, 255, ${(fade * 0.26).toFixed(3)})`;
+        ctx.strokeStyle = isLevelThree()
+          ? `rgba(255, 156, 54, ${(fade * 0.34 * pulse).toFixed(3)})`
+          : `rgba(0, 220, 255, ${(fade * 0.26).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.7, reflectionStart.scale * 1.7);
         ctx.stroke();
       });
@@ -1258,7 +1342,9 @@
     speedStreaks.forEach((streak, i) => {
       const near = project(streak.laneX, streak.d, 0.025);
       const far = project(streak.laneX, Math.min(D_FAR, streak.d + streakLength), 0.025);
-      const color = i % 3 === 0 ? "150, 85, 255" : "0, 234, 255";
+      const color = isLevelThree()
+        ? (i % 3 === 0 ? "255, 156, 54" : i % 3 === 1 ? "54, 229, 169" : "54, 196, 208")
+        : (i % 3 === 0 ? "150, 85, 255" : "0, 234, 255");
 
       ctx.beginPath();
       ctx.moveTo(near.x, near.y);
@@ -1307,7 +1393,7 @@
     ctx.beginPath();
     ctx.moveTo(pFar.x, pFar.y);
     ctx.lineTo(pNear.x, pNear.y);
-    ctx.strokeStyle = "rgba(150, 85, 255, 0.24)";
+    ctx.strokeStyle = isLevelThree() ? "rgba(255, 156, 54, 0.28)" : "rgba(150, 85, 255, 0.24)";
     ctx.lineWidth = 10;
     ctx.stroke();
 
@@ -1327,7 +1413,9 @@
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
-      ctx.strokeStyle = `rgba(0, 234, 255, ${(fade * 0.85).toFixed(3)})`;
+      ctx.strokeStyle = isLevelThree()
+        ? `rgba(54, 229, 169, ${(fade * 0.88).toFixed(3)})`
+        : `rgba(0, 234, 255, ${(fade * 0.85).toFixed(3)})`;
       ctx.lineWidth = Math.max(1.5, p1.scale * 7.5);
       ctx.lineCap = "round";
       ctx.stroke();
@@ -1363,7 +1451,9 @@
       ctx.moveTo(left.x, left.y);
       ctx.lineTo(tip.x, tip.y);
       ctx.lineTo(right.x, right.y);
-      ctx.strokeStyle = `rgba(0, 234, 255, ${(pulse * (1 - d / 10)).toFixed(3)})`;
+      ctx.strokeStyle = isLevelThree()
+        ? `rgba(54, 229, 169, ${(pulse * (1 - d / 10)).toFixed(3)})`
+        : `rgba(0, 234, 255, ${(pulse * (1 - d / 10)).toFixed(3)})`;
       ctx.lineWidth = Math.max(1.5, c.scale * 5.0);
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -1401,12 +1491,12 @@
     ctx.quadraticCurveTo(crown.x, crown.y, topRight.x, topRight.y);
     ctx.lineTo(bottomRight.x, bottomRight.y);
     ctx.strokeStyle = obstacle.type === "gate"
-      ? "rgba(255, 57, 220, 0.98)"
-      : "rgba(0, 234, 255, 0.98)";
+      ? (isLevelThree() ? "rgba(54, 229, 169, 0.98)" : "rgba(255, 57, 220, 0.98)")
+      : (isLevelThree() ? "rgba(255, 156, 54, 0.98)" : "rgba(0, 234, 255, 0.98)");
     ctx.lineWidth = Math.max(1.5, bottomLeft.scale * 4.2);
     ctx.shadowColor = obstacle.type === "gate"
-      ? "rgba(255, 57, 220, 0.92)"
-      : "rgba(0, 234, 255, 0.92)";
+      ? (isLevelThree() ? "rgba(54, 229, 169, 0.92)" : "rgba(255, 57, 220, 0.92)")
+      : (isLevelThree() ? "rgba(255, 156, 54, 0.92)" : "rgba(0, 234, 255, 0.92)");
     ctx.shadowBlur = Math.max(8, bottomLeft.scale * 18);
     ctx.stroke();
 
@@ -1419,9 +1509,9 @@
     ctx.lineTo(leftReflectTop.x, leftReflectTop.y);
     ctx.moveTo(rightReflectBottom.x, rightReflectBottom.y);
     ctx.lineTo(rightReflectTop.x, rightReflectTop.y);
-    ctx.strokeStyle = "rgba(70, 166, 255, 0.9)";
+    ctx.strokeStyle = isLevelThree() ? "rgba(54, 196, 208, 0.92)" : "rgba(70, 166, 255, 0.9)";
     ctx.lineWidth = Math.max(0.8, bottomLeft.scale * 1.8);
-    ctx.shadowColor = "rgba(70, 166, 255, 0.85)";
+    ctx.shadowColor = isLevelThree() ? "rgba(54, 196, 208, 0.85)" : "rgba(70, 166, 255, 0.85)";
     ctx.shadowBlur = Math.max(3, bottomLeft.scale * 9);
     ctx.stroke();
 
@@ -1436,8 +1526,12 @@
         const radius = Math.max(1.2, particle.scale * (2.2 + phase * 1.8));
         ctx.beginPath();
         ctx.arc(particle.x, particle.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = i % 3 === 0 ? "rgba(255, 92, 230, 0.95)" : "rgba(74, 190, 255, 0.9)";
-        ctx.shadowColor = i % 3 === 0 ? "#ff45d9" : "#49bcff";
+        ctx.fillStyle = isLevelThree()
+          ? (i % 3 === 0 ? "rgba(255, 156, 54, 0.95)" : i % 3 === 1 ? "rgba(54, 229, 169, 0.95)" : "rgba(54, 196, 208, 0.95)")
+          : (i % 3 === 0 ? "rgba(255, 92, 230, 0.95)" : "rgba(74, 190, 255, 0.9)");
+        ctx.shadowColor = isLevelThree()
+          ? (i % 3 === 0 ? "#ff9c36" : i % 3 === 1 ? "#36e5a9" : "#36c4d0")
+          : (i % 3 === 0 ? "#ff45d9" : "#49bcff");
         ctx.shadowBlur = radius * 3.5;
         ctx.fill();
       }
@@ -1451,11 +1545,9 @@
     const preview = project(laneCenter + obstacleSway(obstacle), previewD, 1.08);
     const size = Math.max(7, preview.scale * 30);
     const pulse = 0.65 + 0.35 * Math.sin(state.elapsed * 3.2 + obstacle.d);
-    const accent = obstacle.type === "moving"
-      ? "0, 234, 255"
-      : obstacle.type === "gate"
-        ? "255, 70, 215"
-        : "160, 104, 255";
+    const accent = isLevelThree()
+      ? (obstacle.type === "moving" ? "255, 156, 54" : obstacle.type === "gate" ? "54, 229, 169" : "54, 196, 208")
+      : (obstacle.type === "moving" ? "0, 234, 255" : obstacle.type === "gate" ? "255, 70, 215" : "160, 104, 255");
 
     ctx.save();
     ctx.globalAlpha = pulse;
@@ -1521,8 +1613,8 @@
     const backTR = project(xR, d + thickness, height);
 
     const alpha = d < 0.2 ? Math.max(0, (d + 0.15) / 0.35) : 1;
-    const accent = "0, 234, 255";
-    const alternateAccent = "150, 85, 255";
+    const accent = isLevelThree() ? "54, 229, 169" : "0, 234, 255";
+    const alternateAccent = isLevelThree() ? "255, 156, 54" : "150, 85, 255";
     const pulse = state.phase === "paused_at_obstacle" && obstacle === currentObstacle()
       ? 0.7 + 0.3 * Math.sin(state.elapsed * 5.5)
       : 0.65 + 0.2 * Math.sin(state.elapsed * 2.8);
