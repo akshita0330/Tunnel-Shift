@@ -319,6 +319,31 @@
       tone.stop(now + 0.24);
     }
 
+    playBarrierWhoosh() {
+      if (!this.started || !this.ctx || !this.enabled || !this.noiseBuffer) return;
+      const now = this.ctx.currentTime;
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.Q.value = 1.2;
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(1450, now + 0.12);
+      filter.frequency.exponentialRampToValueAtTime(360, now + 0.34);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.16, now + 0.04);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+      noise.connect(filter);
+      filter.connect(env);
+      env.connect(this.sfxGain);
+      noise.start(now);
+      noise.stop(now + 0.38);
+    }
+
     playObstacleCleared() {
       if (!this.started || !this.ctx || !this.enabled) return;
       const now = this.ctx.currentTime;
@@ -448,6 +473,7 @@
   const D_PLAYER = 0.48;
   const OBSTACLE_START_D = 5.8;
   const OBSTACLE_GAP_D = 7.8;
+  const OBSTACLE_BARRIER_WHOOSH_D = 5.4;
   const OBSTACLE_WARNING_D = 4.8;
   const OBSTACLE_SAFE_STOP_D = D_PLAYER + 1.18;
   const BASE_CRUISE_SPEED = 0.95; // Moderate, readable approach speed
@@ -458,6 +484,7 @@
     return lanes.map((lane, index) => ({
       lane,
       d: OBSTACLE_START_D + index * OBSTACLE_GAP_D,
+      barrierWhooshPlayed: false,
       active: true
     }));
   }
@@ -892,6 +919,11 @@
 
       const nextObstacle = currentObstacle();
       if (state.phase === "running" && nextObstacle && nextObstacle.active) {
+        if (!nextObstacle.barrierWhooshPlayed && nextObstacle.d <= OBSTACLE_BARRIER_WHOOSH_D) {
+          audio.playBarrierWhoosh();
+          nextObstacle.barrierWhooshPlayed = true;
+        }
+
         if (!state.warningBeepPlayed && nextObstacle.d <= OBSTACLE_WARNING_D) {
           audio.playWarningBeep();
           state.warningBeepPlayed = true;
@@ -1125,8 +1157,8 @@
     }
 
     // Crisp glowing outer borders + bold center lane divider
-    drawGlowingRail(-1.0, 5.2, "rgba(255, 58, 205, 0.95)", "#ffe5fb");
-    drawGlowingRail(1.0, 5.2, "rgba(48, 130, 255, 0.95)", "#e3efff");
+    drawGlowingRail(-1.0, 5.2, "rgba(173, 74, 255, 0.98)", "#f4e7ff");
+    drawGlowingRail(1.0, 5.2, "rgba(126, 91, 255, 0.98)", "#ece8ff");
     drawCenterDivider();
   }
 
@@ -1156,13 +1188,13 @@
         ctx.lineTo(nearLeft.x, nearLeft.y);
         ctx.closePath();
         const panelGrad = ctx.createLinearGradient(farLeft.x, farLeft.y, nearRight.x, nearRight.y);
-        panelGrad.addColorStop(0, `rgba(30, 85, 180, ${(fade * 0.2).toFixed(3)})`);
-        panelGrad.addColorStop(0.48, `rgba(210, 48, 170, ${(fade * 0.13).toFixed(3)})`);
+        panelGrad.addColorStop(0, `rgba(88, 48, 172, ${(fade * 0.2).toFixed(3)})`);
+        panelGrad.addColorStop(0.48, `rgba(164, 66, 225, ${(fade * 0.15).toFixed(3)})`);
         panelGrad.addColorStop(0.52, `rgba(218, 232, 255, ${(fade * 0.11).toFixed(3)})`);
         panelGrad.addColorStop(1, `rgba(18, 55, 130, ${(fade * 0.17).toFixed(3)})`);
         ctx.fillStyle = panelGrad;
         ctx.fill();
-        ctx.strokeStyle = `rgba(128, 175, 255, ${(fade * 0.2).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(190, 130, 255, ${(fade * 0.22).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.5, panelNear < 2 ? 1 : 0.7);
         ctx.stroke();
 
@@ -1171,7 +1203,7 @@
         ctx.beginPath();
         ctx.moveTo(reflectionStart.x, reflectionStart.y);
         ctx.lineTo(reflectionEnd.x, reflectionEnd.y);
-        ctx.strokeStyle = `rgba(220, 226, 255, ${(fade * 0.22).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(232, 208, 255, ${(fade * 0.26).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.7, reflectionStart.scale * 1.7);
         ctx.stroke();
       });
@@ -1237,7 +1269,7 @@
     ctx.beginPath();
     ctx.moveTo(pFar.x, pFar.y);
     ctx.lineTo(pNear.x, pNear.y);
-    ctx.strokeStyle = "rgba(255, 58, 205, 0.2)";
+    ctx.strokeStyle = "rgba(173, 74, 255, 0.24)";
     ctx.lineWidth = 10;
     ctx.stroke();
 
@@ -1307,7 +1339,7 @@
     if (d < -0.15 || d > D_FAR) return;
 
     const laneOffset = obstacle.lane === 0 ? 0 : 1;
-    const laneSway = Math.sin(state.elapsed * 0.7 + obstacle.d * 0.25) * 0.06;
+    const laneSway = Math.sin(state.elapsed * 0.65 + obstacle.d * 0.2) * 0.11;
     const xL = -0.87 + laneOffset + laneSway;
     const xR = -0.13 + laneOffset + laneSway;
     const height = 0.72;
