@@ -603,7 +603,7 @@
     return lanes.map((lane, index) => ({
       lane,
       type: tutorialPhase === 2
-        ? (index === 4 ? "gate" : index % 2 === 0 ? "stationary" : "moving")
+        ? (index === 4 ? "gate" : "stationary")
         : (index % 2 === 0 ? "stationary" : "moving"),
       d: (tutorialPhase === 2 ? 8.8 : OBSTACLE_START_D) + index * OBSTACLE_GAP_D,
       barrierWhooshPlayed: false,
@@ -649,6 +649,7 @@
     obstaclesClearedAtStepStart: 0,
     level2Unlocked: false,
     level3Unlocked: localStorage.getItem("tunnelShiftLevel3Unlocked") === "true",
+    level4Unlocked: localStorage.getItem("tunnelShiftLevel4Unlocked") === "true",
     warningBeepPlayed: false,
     passPulse: 0, // glowing ripple when clearing obstacle
     passLane: 1,
@@ -754,14 +755,14 @@
     startBtn.hidden = !isReady;
     continueReplayBtn.hidden = !isCleared;
     phaseProgress.textContent = isFinalResult
-      ? "LEVEL 3 UNLOCKED"
+      ? "LEVEL 4 UNLOCKED"
       : state.tutorialPhase === 2
         ? `LEVEL 3 · ${state.completedMoves}/${mixedMoveCount}`
         : "STEP 1 / 2";
     continueReplayLabel.textContent = state.tutorialPhase === 1 ? "MIXED CHALLENGE" : "REPLAY CHALLENGE";
 
     instructionText.textContent = state.tutorialPhase === 2
-      ? (isFinalResult ? `RESULTS — ${state.score} PTS` : "Level 3: Green energy tunnel")
+      ? (isFinalResult ? `FINAL RESULTS — ${state.score} PTS` : "Level 3: Emerald turbo tunnel")
       : (isCleared ? "Step 1 complete" : "Step 1: Clear the first pair");
 
     subStatus.classList.remove("state-warn", "state-success");
@@ -772,7 +773,7 @@
 
     if (isFinalResult) {
       subStatus.classList.add("state-success");
-      subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 3 UNLOCKED</strong> &mdash; score ${state.score}`;
+      subStatus.innerHTML = `${mixedMoveCount} / ${mixedMoveCount} CLEAR &mdash; <strong>LEVEL 4 UNLOCKED</strong> &mdash; final score ${state.score}`;
     } else if (isLevelThree() && state.boostTimer > 0) {
       subStatus.classList.add("state-success");
       subStatus.innerHTML = `<strong>BOOST ACTIVE</strong> &mdash; ${state.boostTimer.toFixed(1)}s &mdash; hold your lane`;
@@ -1172,7 +1173,9 @@
             if (state.tutorialPhase === 2) {
               state.level2Unlocked = true;
               state.level3Unlocked = true;
+              state.level4Unlocked = true;
               localStorage.setItem("tunnelShiftLevel3Unlocked", "true");
+              localStorage.setItem("tunnelShiftLevel4Unlocked", "true");
             }
           }
           syncUI();
